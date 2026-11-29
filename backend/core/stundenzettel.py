@@ -9,7 +9,7 @@ import re
 
 from django.http import HttpResponse, JsonResponse
 from pypdf import PdfReader, PdfWriter
-from pypdf.generic import DictionaryObject, NameObject, TextStringObject
+from pypdf.generic import DictionaryObject, NameObject, NumberObject, TextStringObject
 from reportlab.pdfgen import canvas
 from reportlab.lib import colors
 from rest_framework.decorators import api_view
@@ -188,9 +188,10 @@ def render_pdf(monday, group, hotels):
             c.setFont('Helvetica', 8)
             chunk = rows[offset:offset + 14]
             source_rows_by_page[page_number] = chunk
-            for index, row in enumerate(chunk):
+            for index in range(14):
+                row = chunk[index] if index < len(chunk) else {}
                 for field, (x, width) in zip(FIELDS, COLUMNS):
-                    value = str(row[field])
+                    value = str(row.get(field, ''))
                     # Shrink long names to fit rather than clip or abbreviate them.
                     size = 8
                     while c.stringWidth(value, 'Helvetica', size) > width - 3 and size > 5:
@@ -201,7 +202,15 @@ def render_pdf(monday, group, hotels):
                         fillColor=colors.white, textColor=colors.black, forceBorder=False)
             # Keep the original numeric-only footer, but make it editable.
             # Sum the displayed values to prevent misleading visible mismatches.
-            y = 381.3543 - 24 * len(chunk)
+            y = 381.3543 - 24 * 14
+            # Last numbered line: editable total and optional notes.
+            for field, (x, width) in zip(FIELDS, COLUMNS):
+                if field == 'stunden':
+                    continue
+                c.acroForm.textfield(name=f'p{page_number}_footer_{field}',
+                    value='', x=x, y=y, width=width, height=18.33,
+                    fontName='Helvetica', fontSize=8, borderWidth=0,
+                    fillColor=colors.white, textColor=colors.black, forceBorder=False)
             c.acroForm.textfield(
                 name=f'p{page_number}_gesamt', value=displayed_total(chunk),
                 x=506.23, y=y, width=77.42, height=18.33,
@@ -216,6 +225,9 @@ def render_pdf(monday, group, hotels):
     background = PdfReader(TEMPLATE).pages[0]
     for page in writer.pages:
         page.merge_page(background, over=False)
+    # Explicit left alignment and vertically centered single-line appearances.
+    form = writer._root_object['/AcroForm']
+    form[NameObject('/Q')] = NumberObject(0)
     # Adobe Acrobat/Reader performs on-blur updates when a time or hours
     # entry is edited. Browser PDF viewers may ignore PDF JavaScript, but all
     # fields (including the calculated total) remain editable everywhere.
@@ -225,6 +237,17 @@ def render_pdf(monday, group, hotels):
             widget = annot_ref.get_object()
             if widget.get('/Subtype') == '/Widget' and widget.get('/T'):
                 widgets[str(widget['/T'])] = widget
+                widget[NameObject('/Q')] = NumberObject(0)
+                if widget.get('/V'):
+                    appearance = widget['/AP']['/N']
+                    height = float(appearance['/BBox'][3])
+                    size = float(str(widget['/DA']).split()[1])
+                    # Helvetica ascender and descender metrics.
+                    baseline = (height - (0.718 - 0.207) * size) / 2
+                    data = appearance.get_data()
+                    data = re.sub(rb'1 0 0 1 [\d.]+ [\d.]+ Tm',
+                                  f'1 0 0 1 2 {baseline:.4f} Tm'.encode('ascii'), data, count=1)
+                    appearance.set_data(data)
         prefix = f'p{page_index}_'
         rows = [i for i in range(1, 15) if f'{prefix}stunden_{i:02}' in widgets]
         if not rows:
@@ -265,8 +288,9 @@ def render_pdf(monday, group, hotels):
             # wall-clock start/end alone cannot reconstruct its true duration.
             # Preserve the initially correct UTC duration; operators can edit
             # Stunden directly, and that still updates the footer.
-            row = source_rows_by_page[page_index][i - 1]
-            if row['start'] and row['ende']:
+            source_rows = source_rows_by_page[page_index]
+            row = source_rows[i - 1] if i <= len(source_rows) else {}
+            if row.get('start') and row.get('ende'):
                 start_h, start_m = map(int, row['start'].split(':'))
                 end_h, end_m = map(int, row['ende'].split(':'))
                 wall_minutes = (end_h * 60 + end_m - start_h * 60 - start_m) % 1440

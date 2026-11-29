@@ -103,7 +103,7 @@ for group in GROUPS:
     assert reader.pages and fields
     actual = []
     for name in fields:
-        if '_datum_' in name:
+        if '_datum_' in name and str(fields[name]['/V']).strip():
             prefix, index = name.split('_datum_')
             actual.append(tuple(
                 fields[f'{prefix}_{field}_{index}']['/V']
@@ -118,6 +118,10 @@ for group in GROUPS:
 
     for page_no, page in enumerate(reader.pages, 1):
         ids = [name for name in fields if name.startswith(f'p{page_no}_stunden_')]
+        assert len(ids) == 14
+        widgets = [ref.get_object() for ref in page['/Annots']]
+        assert len(widgets) == 107
+        assert all(w['/Q'] == 0 and not (w.get('/Ff', 0) & 1) and w['/AP']['/N'] for w in widgets)
         page_sum = sum(
             (Decimal(str(fields[name]['/V'])) for name in ids
              if str(fields[name]['/V']).strip()), Decimal('0'),
@@ -131,13 +135,11 @@ for group in GROUPS:
     expected_confirmations = Counter(row['bestaetigung'] for row in rows)
     actual_confirmations = Counter(
         str(field['/V']) for name, field in fields.items()
-        if '_bestaetigung_' in name
+        if '_bestaetigung_' in name and str(field['/V']).strip()
     )
     assert actual_confirmations == expected_confirmations
-    assert all(
-        str(field['/V']).strip() for name, field in fields.items()
-        if '_stunden_' in name
-    )
+    assert sum(bool(str(field['/V']).strip()) for name, field in fields.items()
+               if '_stunden_' in name) == len(rows)
     total = sum(Decimal(row['stunden']) for row in rows if row['stunden'])
     print(
         'LIVE_STUNDENZETTEL_IST_WITH_PLAN_FALLBACK_VERIFIED',
