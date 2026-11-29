@@ -74,7 +74,7 @@ def test_uses_employee_entered_time_not_plan_even_if_pending(auth_admin, worker_
     assert response['Cache-Control'] == 'private, no-store'
     reader = PdfReader(BytesIO(response.content))
     fields = reader.get_fields()
-    assert len(fields) == 17
+    assert len(fields) == 107
     assert fields['p1_bereich']['/V'] == 'FRONT OFFICE'
     assert fields['p1_hotel']['/V']
 
@@ -164,7 +164,7 @@ def test_pagination_hotel_isolation_and_reported_dst(shift):
     hotels[('another-client', 'another-location', key[2])] = [next(iter(hotels.values()))[0]]
     reader = PdfReader(BytesIO(render_pdf(monday, 'housekeeping', hotels)))
     assert len(reader.pages) == 3
-    assert len(reader.get_fields()) == 16 * 7 + 3 * 3
+    assert len(reader.get_fields()) == 3 * 107
     assert reader.get_fields()['p1_bereich']['/V'] == 'HOUSEKEEPING'
     assert 'FRONT OFFICE' not in reader.pages[0].extract_text()
 
@@ -369,3 +369,31 @@ def test_mixed_ist_and_plan_rows_only_round_ist_and_total_both(shift, second_wor
     assert sorted(fields[f'p1_bestaetigung_{i:02}']['/V'] for i in (1, 2)) == [
         'bestätigt', 'bestätigt',
     ]
+
+
+@pytest.mark.parametrize('group', ['housekeeping', 'front_office'])
+def test_all_blank_cells_are_editable_and_aligned(group):
+    monday = parse_week('2026-W49')
+    row = dict(datum='29.11.2026', vorname='Example', nachname='Worker',
+               start='08:00', ende='14:00', stunden='6', bestaetigung='bestätigt', minutes=360)
+    reader = PdfReader(BytesIO(render_pdf(monday, group, {('c', 'l', 'Test Hotel'): [row]})))
+    fields = reader.get_fields()
+    assert len(fields) == 107
+    widgets = {str(ref.get_object()['/T']): ref.get_object()
+               for ref in reader.pages[0]['/Annots']}
+    assert len(widgets) == 107
+    assert reader.trailer['/Root']['/AcroForm']['/Q'] == 0
+    for widget in widgets.values():
+        assert widget['/Q'] == 0
+        assert widget.get('/Ff', 0) & 1 == 0
+        assert widget['/AP']['/N']
+    for i in range(2, 15):
+        for field in ('datum', 'vorname', 'nachname', 'start', 'ende', 'stunden', 'bestaetigung'):
+            assert fields[f'p1_{field}_{i:02}']['/V'] == ''
+    for field in ('datum', 'vorname', 'nachname', 'start', 'ende', 'bestaetigung'):
+        assert fields[f'p1_footer_{field}']['/V'] == ''
+    assert fields['p1_gesamt']['/V'] == '6'
+    assert float(widgets['p1_gesamt']['/Rect'][1]) < float(widgets['p1_stunden_14']['/Rect'][1])
+    assert 'p1_stunden_14' in str(widgets['p1_start_14']['/AA']['/Bl']['/JS'])
+    assert 'p1_stunden_14' in str(widgets['p1_stunden_01']['/AA']['/Bl']['/JS'])
+    assert b'1 0 0 1 2 7.1210 Tm' in widgets['p1_vorname_01']['/AP']['/N'].get_data()
