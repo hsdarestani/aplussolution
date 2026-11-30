@@ -1,0 +1,76 @@
+name: Package keyboard fix with the existing ARM64 staging simulator app
+on:
+  push:
+    branches: [codex/ki-keyboard-verification]
+    paths:
+      - '.github/workflows/ki-keyboard-repack.yml'
+permissions:
+  contents: read
+  statuses: write
+jobs:
+  repack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SOURCE_SHA: 5daa217f695df6d2f021d1470b52716b59ce86f4
+      STAGING_BASE: https://staging.app.aplus-solution.de/qa-builds
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+      - uses: actions/setup-node@v4
+        with: {node-version: '22'}
+      - name: Build staging web code
+        working-directory: frontend
+        env:
+          APP_ENV: staging
+          VITE_APP_ENV: staging
+          VITE_API_URL: https://staging.app.aplus-solution.de/api
+        run: |
+          npm install --no-audit --no-fund --package-lock=false
+          npm run build
+      - name: Update web assets in the verified unsigned ARM64 app
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 "$STAGING_BASE/d86c9a2af7eec7f891e754d2bc001865dd29c27e/APlusSolution-Staging-Appetize-iOS.zip" -o original-ios.zip
+          echo 'fa2cad160c4d832dab4a0b363c9f7935fd9fe17d33feed93890df4644451a124  original-ios.zip' | sha256sum -c -
+          python3 - <<'PY'
+          from pathlib import Path
+          import plistlib
+          import struct
+          from zipfile import ZipFile, ZIP_DEFLATED
+          prefix = 'App.app/public/'
+          bridges = {prefix + name for name in ('capacitor.js', 'capacitor_plugins.js')}
+          dist = Path('frontend/dist')
+          name = 'APlusSolution-Staging-Appetize-iOS.zip'
+          with ZipFile('original-ios.zip') as old, ZipFile(name, 'w', ZIP_DEFLATED) as new:
+              assert plistlib.loads(old.read('App.app/Info.plist'))['CFBundleIdentifier'] == 'de.aplussolution.staging'
+              binary = old.read('App.app/App')
+              assert struct.unpack_from('<II', binary) == (0xFEEDFACF, 0x0100000C)
+              for entry in old.infolist():
+                  if entry.filename.startswith(prefix) and entry.filename not in bridges and entry.filename != prefix:
+                      continue
+                  new.writestr(entry, old.read(entry))
+              for path in sorted(dist.rglob('*')):
+                  if path.is_file():
+                      new.write(path, prefix + path.relative_to(dist).as_posix())
+          with ZipFile(name) as final:
+              assert final.testzip() is None
+              assert final.read('App.app/App') == binary
+              assert final.read(prefix + 'index.html') == (dist / 'index.html').read_bytes()
+              assert any(b'assistant-available-height' in final.read(i) for i in final.namelist()
+                         if i.startswith(prefix + 'assets/') and i.endswith('.js'))
+          PY
+      - name: Publish and verify the staging ZIP download
+        env:
+          TARGET: ${{ secrets.STRATO_HOST }}
+          SSH_KEY: ${{ secrets.STRATO_SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          name=APlusSolution-Staging-Appetize-iOS.zip
+          bash ops/ki-staging/upload-build.sh "$name"
+          url="$STAGING_BASE/$GITHUB_SHA/$name"
+          curl -fsSL --retry 3 "$url" -o downloaded-ios.zip
+          cmp "$name" downloaded-ios.zip
+          gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$SOURCE_SHA" -f state=success -f context=ki-staging/ios-web-assets -f description="Verified ARM64 simulator ZIP with the updated keyboard layout" -f target_url="$url" >/dev/null
