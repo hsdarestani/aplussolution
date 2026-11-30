@@ -1,4 +1,4 @@
-name: KI production release preflight (READ ONLY)
+name: KI production preflight and verified local backup
 on:
   push:
     branches: [ops/ki-production-release-20261130]
@@ -8,12 +8,12 @@ permissions:
 jobs:
   preflight:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 12
     env:
       PRIMARY_HOST: ${{ secrets.STRATO_HOST }}
       PRIVATE_KEY: ${{ secrets.STRATO_SSH_PRIVATE_KEY }}
     steps:
-      - name: Check production readiness without modifying any services
+      - name: Verify safe release prerequisites and create protected production backup
         shell: bash
         run: |
           set -euo pipefail
@@ -22,23 +22,51 @@ jobs:
           key="$RUNNER_TEMP/ki-release.key"
           printf '%s\n' "$PRIVATE_KEY" > "$key"
           trap 'rm -f "$key"' EXIT
-          ssh -i "$key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=12 root@"$PRIMARY_HOST" 'bash -s' <<'REMOTE'
+          ssh -i "$key" -o ServerAliveInterval=10 -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=12 root@"$PRIMARY_HOST" "RUN_ID='$GITHUB_RUN_ID' bash -s" <<'REMOTE'
           set -euo pipefail
           cd /opt/aplussolution
           mem="$(awk '/^MemAvailable:/ {print int($2/1024)}' /proc/meminfo)"
           disk="$(df -Pm /var/lib/docker | awk 'END {print $4}')"
           echo "AVAILABLE_RAM_MB=$mem DOCKER_FREE_MB=$disk"
           for service in backend frontend caddy db redis celery celery-beat; do
-            cid="$(docker compose ps -q "$service")"
+            cid="$(docker compose ps -q "$service" </dev/null)"
             test -n "$cid" && test "$(docker inspect -f '{{.State.Running}}' "$cid")" = true
             echo "RUNNING_$service=yes"
           done
           curl -fsS --connect-timeout 3 --max-time 12 --resolve app.aplus-solution.de:443:127.0.0.1 https://app.aplus-solution.de/api/status/ready/ >/dev/null
           echo ORIGIN_READY=yes
-          docker compose exec -T db sh -lc 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc "select not pg_is_in_recovery()"'
+          test "$(docker compose exec -T db sh -lc 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc "select not pg_is_in_recovery()"' </dev/null)" = t
+          exec 9>/var/lock/aplus-singlehost-release.lock
+          flock -n 9
+          test ! -e /var/lock/aplus-maintenance-block
+          (( mem >= 650 && disk >= 3000 ))
+          test -s docker-compose.override.yml && test -s .env
           docker compose exec -T backend python manage.py migrate --check </dev/null
           docker compose exec -T backend python manage.py showmigrations core </dev/null | tail -n 8
           docker compose exec -T backend python manage.py shell -c "from django.conf import settings; print('PROVIDER_CONFIGURED='+str(bool(getattr(settings,'OPENAI_API_KEY',None))))" </dev/null
           if test -e /var/lock/aplus-maintenance-block; then echo MAINTENANCE_BLOCK=yes; else echo MAINTENANCE_BLOCK=no; fi
           if (( mem >= 1800 && disk >= 6144 )); then echo BLUEGREEN_RESOURCE_GATE=pass; else echo BLUEGREEN_RESOURCE_GATE=blocked; fi
+          docker compose exec -T backend python manage.py showmigrations core </dev/null | grep -F '[X] 0062_shift_event_number_marketing_admin'
+          docker compose exec -T db sh -ec 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc "select pg_size_pretty(pg_database_size(current_database())),(select count(*) from core_timeentry),not pg_is_in_recovery()"' </dev/null
+          docker compose config --format json </dev/null | python3 -c 'import json,sys; s=json.load(sys.stdin)["services"]; print("ORIGIN_OVERRIDE:", *[x+"="+str(bool(s[x].get("image"))) for x in ("backend","frontend")])'
+          systemctl is-active aplus-primary-ensure.timer || true
+          for svc in staging_db staging_redis staging_backend staging_frontend; do
+            test -n "$(docker ps -q --filter label=com.docker.compose.project=aplus_staging --filter "label=com.docker.compose.service=$svc")"
+            echo "RUNNING_$svc=yes"
+          done
+          archive="/opt/aplus-ki-production-backups/$RUN_ID"
+          install -d -m 700 /opt/aplus-ki-production-backups "$archive"
+          backups_free="$(df -PB1 "$archive" | awk 'END {print $4}')"
+          db_bytes="$(docker compose exec -T db sh -ec 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc "select pg_database_size(current_database())"' </dev/null)"
+          (( backups_free > db_bytes * 2 + 3221225472 ))
+          umask 077
+          timeout 300 docker compose exec -T -e PGOPTIONS='-c default_transaction_read_only=on' db sh -ec 'exec pg_dump -Fc --lock-wait-timeout=5s -U "$POSTGRES_USER" -d "$POSTGRES_DB"' </dev/null >"$archive/database.dump.partial"
+          timeout 60 docker compose exec -T db pg_restore --list <"$archive/database.dump.partial" >"$archive/database.toc"
+          grep -q 'TABLE DATA public core_timeentry ' "$archive/database.toc"
+          grep -q 'TABLE DATA public django_migrations ' "$archive/database.toc"
+          timeout 120 docker compose exec -T db pg_restore --file=/dev/null <"$archive/database.dump.partial"
+          mv "$archive/database.dump.partial" "$archive/database.dump"
+          (cd "$archive" && sha256sum database.dump > database.sha256 && sha256sum -c database.sha256)
+          echo "BACKUP_VERIFIED_BYTES=$(stat -c %s "$archive/database.dump")"
+          curl -fsS --max-time 12 --resolve app.aplus-solution.de:443:127.0.0.1 https://app.aplus-solution.de/api/status/ready/ >/dev/null
           REMOTE
