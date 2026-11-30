@@ -222,7 +222,7 @@ async function prepareOptions(normalizedPath: string, options: RequestInit): Pro
   };
 }
 
-export async function api<T = any>(path: string, options: RequestInit = {}, retry = true): Promise<T> {
+export async function apiResponse(path: string, options: RequestInit = {}, retry = true): Promise<Response> {
   const normalizedPath = path.replace(/^\//, '');
   const preparedOptions = await prepareOptions(normalizedPath, options);
   const response = await request(`${API}/${normalizedPath}`, {
@@ -233,14 +233,19 @@ export async function api<T = any>(path: string, options: RequestInit = {}, retr
     const token = await refreshAccessToken();
     if (token) {
       const retried = await request(`${API}/${normalizedPath}`, { ...preparedOptions, headers: headers(preparedOptions, token) });
-      if (retried.ok) return retried.status === 204 ? ({} as T) : retried.json();
-      throw new Error(await parseError(retried));
+      if (retried.ok) return retried;
+      throw await httpResponseError(retried);
     }
     localStorage.removeItem('access');
     localStorage.removeItem('refresh');
     window.dispatchEvent(new Event('auth-lost'));
   }
   if (!response.ok) throw await httpResponseError(response);
+  return response;
+}
+
+export async function api<T = any>(path: string, options: RequestInit = {}, retry = true): Promise<T> {
+  const response = await apiResponse(path, options, retry);
   return response.status === 204 ? ({} as T) : response.json();
 }
 

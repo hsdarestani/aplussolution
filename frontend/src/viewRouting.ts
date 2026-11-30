@@ -15,7 +15,8 @@ export type View =
   | 'operations'
   | 'payroll'
   | 'settings'
-  | 'akte';
+  | 'akte'
+  | 'assistant';
 
 const ROLE_VIEWS: Record<string, ReadonlySet<View>> = {
   admin: new Set<View>([
@@ -31,6 +32,7 @@ const ROLE_VIEWS: Record<string, ReadonlySet<View>> = {
     'payroll',
     'settings',
     'akte',
+    'assistant',
   ]),
   manager: new Set<View>([
     'dashboard',
@@ -45,6 +47,7 @@ const ROLE_VIEWS: Record<string, ReadonlySet<View>> = {
     'payroll',
     'settings',
     'akte',
+    'assistant',
   ]),
   worker: new Set<View>([
     'dashboard',
@@ -86,6 +89,7 @@ const KNOWN_VIEWS = new Set<View>([
   'payroll',
   'settings',
   'akte',
+  'assistant',
 ]);
 
 function requestedView() {
