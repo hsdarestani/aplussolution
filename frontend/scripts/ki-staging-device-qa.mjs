@@ -25,10 +25,17 @@ async function verify(page, native) {
     await page.emulateMedia({ colorScheme: 'dark' });
     await page.waitForFunction(previous => getComputedStyle(document.querySelector('.assistant-shell')).backgroundColor !== previous, before);
   }
-  const answer = page.waitForResponse(response => response.url().includes('/turns/') && response.request().method() === 'POST');
-  await assistant.getByRole('textbox', { name: 'Frage' }).fill(question);
-  await assistant.getByRole('button', { name: 'Frage senden' }).click();
-  assert.equal((await answer).status(), 200);
+  let status;
+  for (let attempt = 0; attempt < 12; attempt++) {
+    const answer = page.waitForResponse(response => response.url().includes('/turns/') && response.request().method() === 'POST');
+    await assistant.getByRole('textbox', { name: 'Frage' }).fill(question);
+    await assistant.getByRole('button', { name: 'Frage senden' }).click();
+    status = (await answer).status();
+    if (status !== 409 && status !== 429) break;
+    // Browser, API and device checks reuse the same synthetic administrator.
+    await new Promise(resolve => setTimeout(resolve, 6000));
+  }
+  assert.equal(status, 200);
   for (const [term, result] of [['Geleistete Schichten', '3'], ['Arbeitstage', '2'], ['Nettozeit', '10 h 45 min']]) {
     const label = assistant.getByText(term, { exact: true });
     await label.waitFor();
