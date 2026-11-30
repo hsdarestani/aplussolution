@@ -287,3 +287,51 @@ def test_worker_month_total_uses_berlin_calendar_boundaries(auth_worker, worker_
     assert response.status_code == 200
     assert response.data['month_worked_minutes'] == 15
     assert len(response.data['history']) == 3
+
+
+@pytest.mark.django_db
+def test_attendance_archive_compression_keeps_full_legacy_contract(worker_user, manager_user, shift):
+    import gzip
+    import json
+
+    now = timezone.now()
+    rows = [
+        TimeEntry(
+            worker=worker_user.worker_profile,
+            shift=shift,
+            clock_in=now - timedelta(days=day + 1),
+            clock_out=now - timedelta(days=day + 1) + timedelta(hours=4),
+            break_minutes=30,
+            wiw_time_id=f'archive-compression-{day}',
+            wiw_payload={'source': 'legacy', 'detail': 'retained' * 100},
+        )
+        for day in range(25)
+    ]
+    TimeEntry.objects.bulk_create(rows)
+
+    for user in (worker_user, manager_user):
+        client = APIClient()
+        client.force_authenticate(user)
+        paths = ['/api/attendance/history/']
+        if user == worker_user:
+            paths.append('/api/attendance/home/')
+        for path in paths:
+            plain = client.get(path, HTTP_ACCEPT_ENCODING='identity')
+            compressed = client.get(path, HTTP_ACCEPT_ENCODING='gzip')
+            assert plain.status_code == compressed.status_code == 200
+            assert compressed['Content-Encoding'] == 'gzip'
+            assert 'Accept-Encoding' in compressed['Vary']
+            decoded = json.loads(gzip.decompress(compressed.content))
+            assert decoded == json.loads(plain.content)
+            assert len(compressed.content) < len(plain.content)
+            assert len(decoded['history']) == len(rows)
+            assert decoded['history'][0]['worked_minutes'] == 210
+            assert decoded['history'][0]['wiw_payload'] == rows[0].wiw_payload
+            if 'count' in decoded:
+                assert decoded['count'] == len(decoded['history'])
+
+        # The response is not a stale cache: edits are visible immediately.
+        TimeEntry.objects.filter(pk=rows[0].pk).update(break_minutes=45)
+        refreshed = client.get('/api/attendance/history/').data
+        assert refreshed['history'][0]['worked_minutes'] == 195
+        TimeEntry.objects.filter(pk=rows[0].pk).update(break_minutes=30)
