@@ -11,7 +11,7 @@ permissions:
 jobs:
   live-devices:
     if: github.ref_name == 'codex/ki-assistant-staging'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 28
     env:
       TARGET: ${{ secrets.STRATO_HOST }}
@@ -48,9 +48,12 @@ jobs:
       - name: Install the APK and sign in from the native WebView
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 35
+          api-level: 34
           target: google_apis
           arch: x86_64
+          cores: 2
+          ram-size: 2048M
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -feature -Vulkan
           disable-animations: true
           script: adb install "$RUNNER_TEMP/ki-android.apk" && node frontend/scripts/ki-staging-device-qa.mjs --android
       - name: Remove the temporary runner credential

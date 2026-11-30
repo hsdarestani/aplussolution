@@ -88,9 +88,10 @@ if (process.argv.includes('--android')) {
       await page.goto('https://localhost/', { waitUntil: 'domcontentloaded' });
       await verify(page, true, device);
     } catch (error) {
-      console.log('Native WebView state:', new URL(page.url()).origin, await page.title(),
+      console.log('Native verification error:', error.message);
+      console.log('Native WebView state:', new URL(page.url()).origin, await page.title().catch(() => 'closed'),
         (await page.locator('body').innerText({ timeout: 3000 }).catch(() => '')).slice(0, 500));
-      const trace = (await device.shell('logcat -d -s Capacitor/Console:W chromium:W')).toString();
+      const trace = (await device.shell('logcat -d -s Capacitor/Console:W chromium:W').catch(() => Buffer.from(''))).toString();
       console.log(trace.split('\n').filter(line => /Uncaught|ERR_|SyntaxError/i.test(line)).slice(-12).join('\n'));
       throw error;
     }
