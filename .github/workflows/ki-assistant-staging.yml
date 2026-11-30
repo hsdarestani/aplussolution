@@ -7,6 +7,8 @@ on:
       - 'ops/ki-staging/qa_settings.py'
       - 'ops/ki-staging/bootstrap.py'
       - 'ops/ki-staging/staging.compose.yml'
+      - 'backend/core/attendance_views.py'
+      - 'frontend/src/Phase8MobileAttendance.tsx'
   workflow_dispatch:
 permissions:
   contents: read

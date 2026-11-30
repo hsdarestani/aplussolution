@@ -12,6 +12,7 @@ on:
     branches: [main, codex/ki-assistant-staging]
     paths:
       - '.github/workflows/appetize-ios-simulator.yml'
+      - 'frontend/src/Phase8MobileAttendance.tsx'
 
 permissions:
   contents: read

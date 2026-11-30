@@ -74,8 +74,13 @@ def employee_attendance_home(request):
 
     worker = request.user.worker_profile
     now = timezone.now()
+    local_now = timezone.localtime(now)
     month_start = timezone.make_aware(
-        datetime(now.year, now.month, 1),
+        datetime(local_now.year, local_now.month, 1),
+        timezone.get_current_timezone(),
+    )
+    month_end = timezone.make_aware(
+        datetime(local_now.year + (local_now.month == 12), local_now.month % 12 + 1, 1),
         timezone.get_current_timezone(),
     )
 
@@ -104,6 +109,7 @@ def employee_attendance_home(request):
     month_entries = TimeEntry.objects.select_related('shift').filter(
         worker=worker,
         clock_in__gte=month_start,
+        clock_in__lt=month_end,
         clock_out__isnull=False,
     )
     month_worked_minutes = sum(entry.worked_minutes for entry in month_entries)

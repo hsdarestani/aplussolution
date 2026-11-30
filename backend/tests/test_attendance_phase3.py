@@ -262,3 +262,28 @@ def test_manager_exception_queue_ignores_synthetic_migration_workers(manager_use
     assert response.data['counts']['unapproved_entries'] == 0
     assert response.data['counts']['long_running_entries'] == 0
     assert response.data['counts']['total'] == 0
+
+
+@pytest.mark.django_db
+def test_worker_month_total_uses_berlin_calendar_boundaries(auth_worker, worker_user, monkeypatch):
+    from datetime import datetime, timezone as utc_timezone
+    from zoneinfo import ZoneInfo
+
+    berlin = ZoneInfo('Europe/Berlin')
+    now = datetime(2026, 8, 31, 22, 30, tzinfo=utc_timezone.utc)
+    monkeypatch.setattr(timezone, 'now', lambda: now)
+    starts = [
+        datetime(2026, 8, 31, 23, 0, tzinfo=berlin),
+        datetime(2026, 9, 1, 0, 0, tzinfo=berlin),
+        datetime(2026, 10, 1, 0, 0, tzinfo=berlin),
+    ]
+    TimeEntry.objects.bulk_create([
+        TimeEntry(worker=worker_user.worker_profile, clock_in=start,
+                  clock_out=start + timedelta(minutes=15), break_minutes=0)
+        for start in starts
+    ])
+    with timezone.override(berlin):
+        response = auth_worker.get('/api/attendance/home/')
+    assert response.status_code == 200
+    assert response.data['month_worked_minutes'] == 15
+    assert len(response.data['history']) == 3
