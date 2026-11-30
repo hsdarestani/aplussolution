@@ -158,6 +158,8 @@ const formatGermanDate = (value: string) => {
 
 patchFile('Phase8MobileAttendance.tsx', (source) => {
   if (source.includes('SEP13_MONTH_RANGE_POLISH')) return source;
+  // Calendar-month labels and filtering are now implemented directly in the component.
+  if (source.includes('function lastOfMonth(end: Date)') && source.includes('function attendanceMonthKey(')) return source;
   let next = source;
   next = replaceRequired(
     next,
