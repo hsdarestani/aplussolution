@@ -1,0 +1,98 @@
+name: Temporarily stop verified staging application services for production headroom
+on:
+  push:
+    branches: [ops/ki-production-release-20261130]
+    paths: ['.github/workflows/ki-staging-headroom.yml']
+permissions:
+  contents: read
+concurrency:
+  group: aplus-strato-safe-release-anu-20261021
+  cancel-in-progress: false
+jobs:
+  headroom:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      PRIMARY_HOST: ${{ secrets.STRATO_HOST }}
+      PRIVATE_KEY: ${{ secrets.STRATO_SSH_PRIVATE_KEY }}
+    steps:
+      - name: Temporarily stop only allowlisted staging application containers
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$PRIMARY_HOST" && test -n "$PRIVATE_KEY"
+          umask 077
+          key="$RUNNER_TEMP/ki-release.key"
+          printf '%s\n' "$PRIVATE_KEY" > "$key"
+          trap 'rm -f "$key"' EXIT
+          ssh -i "$key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=12 root@"$PRIMARY_HOST" "RUN_ID='$GITHUB_RUN_ID' bash -s" <<'REMOTE'
+          set -Eeuo pipefail
+          cd /opt/aplussolution
+          exec 9>/var/lock/aplus-bluegreen.lock
+          flock -n 9
+          test ! -e /var/lock/aplus-maintenance-block
+          for svc in backend frontend caddy db redis celery celery-beat; do
+            cid="$(docker compose ps -q "$svc" </dev/null)"
+            test -n "$cid" && test "$(docker inspect -f '{{.State.Running}}' "$cid")" = true
+          done
+          curl -fsS --max-time 12 --resolve app.aplus-solution.de:443:127.0.0.1 https://app.aplus-solution.de/api/status/ready/ >/dev/null
+          mem() { awk '/^MemAvailable:/ {print int($2/1024)}' /proc/meminfo; }
+          echo "BEFORE_RAM_MB=$(mem)"
+          marker="/var/tmp/aplus-ki-staging-paused-$RUN_ID"
+          test ! -e "$marker"
+          install -m 600 /dev/null "$marker"
+          restore() {
+            while IFS= read -r id; do
+              [[ "$id" =~ ^[0-9a-f]{64}$ ]] || continue
+              test "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$id" 2>/dev/null)" = aplus_staging || continue
+              docker start "$id" </dev/null >/dev/null || true
+            done < "$marker"
+          }
+          keep=0
+          cleanup() {
+            if (( keep == 0 )); then restore; rm -f "$marker"; fi
+          }
+          trap cleanup EXIT
+          for svc in staging_celery staging_celery_beat staging_celery-beat staging_backend staging_frontend; do
+            ids="$(docker ps -q --no-trunc --filter label=com.docker.compose.project=aplus_staging --filter "label=com.docker.compose.service=$svc" </dev/null)"
+            for id in $ids; do
+              [[ "$id" =~ ^[0-9a-f]{64}$ ]]
+              test "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$id")" = aplus_staging
+              test "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.service"}}' "$id")" = "$svc"
+              echo "$id" >> "$marker"
+              docker stop -t 20 "$id" </dev/null >/dev/null
+              echo "STOPPED_STAGING_SERVICE=$svc"
+            done
+          done
+          sleep 3
+          echo "AFTER_RAM_MB=$(mem)"
+          for svc in backend frontend caddy db redis celery celery-beat; do
+            cid="$(docker compose ps -q "$svc" </dev/null)"
+            test -n "$cid" && test "$(docker inspect -f '{{.State.Running}}' "$cid")" = true
+          done
+          curl -fsS --max-time 12 --resolve app.aplus-solution.de:443:127.0.0.1 https://app.aplus-solution.de/api/status/ready/ >/dev/null
+          echo PRODUCTION_READY=yes
+          if (( $(mem) < 1800 )); then
+            echo BLUEGREEN_HEADROOM_INSUFFICIENT_RESTORING_STAGING
+            exit 0
+          fi
+          # A host-local bounded watchdog restores these exact staging IDs,
+          # even if a subsequent release never starts. No production service is touched.
+          watchdog="/var/tmp/aplus-ki-staging-restore-$RUN_ID.sh"
+          cat > "$watchdog" <<'WATCH'
+          #!/usr/bin/env bash
+          set -u
+          marker="$1"
+          test -f "$marker" || exit 0
+          while IFS= read -r id; do
+            [[ "$id" =~ ^[0-9a-f]{64}$ ]] || continue
+            test "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$id" 2>/dev/null)" = aplus_staging || continue
+            docker start "$id" </dev/null >/dev/null || exit 1
+          done < "$marker"
+          rm -f "$marker" "$0"
+          WATCH
+          chmod 700 "$watchdog"
+          systemd-run --quiet --unit="aplus-ki-staging-restore-$RUN_ID" --on-active=20m /bin/bash "$watchdog" "$marker"
+          keep=1
+          echo BLUEGREEN_HEADROOM_READY_STAGING_WATCHDOG_ARMED
+          REMOTE
