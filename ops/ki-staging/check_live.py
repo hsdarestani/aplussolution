@@ -73,9 +73,10 @@ with client.stream('POST', path + 'turns/', json={
     'id': request_id, 'question': 'Wie viele Stunden arbeitete Dana Fixture im Juli 2026?',
 }) as stream:
     assert stream.status_code == 200
-    assert json.loads(next(stream.iter_lines()))['event'] == 'progress'
+    lines = stream.iter_lines()
+    assert json.loads(next(lines))['event'] == 'progress'
     assert client.post(path + f'turns/{request_id}/cancel/').status_code == 204
-    list(stream.iter_bytes())
+    assert all(json.loads(line)['event'] != 'turn' for line in lines if line)
 assert client.get(path).json()['turns'][-1]['state'] == 'cancelled'
 assert client.get(path + f"turns/{first['id']}/evidence/", params={'file': 'unknown'}).status_code == 400
 assert client.get('assistant/configuration/').json()['summary']['estimated_usd'] is not None

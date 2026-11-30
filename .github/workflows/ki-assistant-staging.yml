@@ -3,8 +3,10 @@ on:
   push:
     branches: [codex/ki-assistant-staging]
     paths:
-      - '.github/workflows/ki-assistant-staging.yml'
-      - 'ops/ki-staging/**'
+      - 'ops/ki-staging/deploy.sh'
+      - 'ops/ki-staging/qa_settings.py'
+      - 'ops/ki-staging/bootstrap.py'
+      - 'ops/ki-staging/staging.compose.yml'
   workflow_dispatch:
 permissions:
   contents: read
