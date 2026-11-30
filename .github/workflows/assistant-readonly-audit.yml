@@ -1,0 +1,36 @@
+name: Reconcile assistant metrics against A+ attendance (read only)
+on:
+  push:
+    branches: [codex/ai-admin-assistant-readonly-qa]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  reconcile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    env:
+      STRATO_HOST: ${{ secrets.STRATO_HOST }}
+      STRATO_SSH_PRIVATE_KEY: ${{ secrets.STRATO_SSH_PRIVATE_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compare assistant counts and minutes with independent SQL
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$STRATO_HOST" && test -n "$STRATO_SSH_PRIVATE_KEY"
+          umask 077
+          key="$RUNNER_TEMP/assistant-readonly.key"
+          printf '%s\n' "$STRATO_SSH_PRIVATE_KEY" > "$key"
+          trap 'rm -f "$key"' EXIT
+          python3 - <<'PY' > "$RUNNER_TEMP/assistant-readonly.py"
+          from pathlib import Path
+          source = Path('backend/core/assistant_reporting.py').read_text()
+          print("import types\nreports = types.ModuleType('core.assistant_readonly_probe')")
+          print("reports.__package__ = 'core'")
+          print("exec(compile(" + repr(source) + ", '<assistant reporting>', 'exec'), reports.__dict__)")
+          print(Path('scripts/assistant_readonly_qa.py').read_text())
+          PY
+          timeout 160 ssh -i "$key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=2 root@"$STRATO_HOST" "cd /opt/aplussolution && docker compose exec -T -e PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=8000' backend python manage.py shell" < "$RUNNER_TEMP/assistant-readonly.py"
