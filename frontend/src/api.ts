@@ -3,6 +3,8 @@ import { enrichLocationPayload, installLocationPicker } from './locationPicker';
 import { installSignaturePad } from './signaturePad';
 
 const PRODUCTION_API = 'https://app.aplus-solution.de/api';
+const STAGING_API = 'https://staging.app.aplus-solution.de/api';
+export const IS_STAGING_BUILD = import.meta.env.VITE_APP_ENV === 'staging';
 const DEVELOPMENT_API = 'http://localhost:8000/api';
 const DEFAULT_API = Capacitor.isNativePlatform() ? PRODUCTION_API : DEVELOPMENT_API;
 const WEB_PRODUCTION_HOSTS = new Set(['app.aplus-solution.de', 'solution.smarbiz.sbs']);
@@ -10,7 +12,8 @@ const SAME_ORIGIN_WEB_API = typeof window !== 'undefined'
   && WEB_PRODUCTION_HOSTS.has(window.location.hostname)
   ? `${window.location.origin}/api`
   : '';
-const API = (
+export const API = (
+  IS_STAGING_BUILD ? STAGING_API :
   Capacitor.isNativePlatform()
     ? PRODUCTION_API
     : SAME_ORIGIN_WEB_API || import.meta.env.VITE_API_URL || DEFAULT_API

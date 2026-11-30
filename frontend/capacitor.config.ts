@@ -1,9 +1,11 @@
 import type { CapacitorConfig } from '@capacitor/cli';
 import { KeyboardResize } from '@capacitor/keyboard';
 
+const staging = process.env.APP_ENV === 'staging';
+
 const config: CapacitorConfig = {
-  appId: 'de.aplussolution.workforce',
-  appName: 'A+ Solution',
+  appId: staging ? 'de.aplussolution.staging' : 'de.aplussolution.workforce',
+  appName: staging ? 'A+ Solution Staging' : 'A+ Solution',
   webDir: 'dist',
   server: {
     androidScheme: 'https',

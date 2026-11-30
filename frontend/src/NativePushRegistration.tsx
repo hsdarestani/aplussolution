@@ -3,7 +3,7 @@ import { Capacitor } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
 import { PushNotifications, type ActionPerformed, type PushNotificationSchema, type Token } from '@capacitor/push-notifications';
 
-import { api } from './api';
+import { api, IS_STAGING_BUILD } from './api';
 
 const APP_ID = 'de.aplussolution.workforce';
 const ANDROID_PUSH_CHANNEL_ID = 'aplus_updates_signature_v1';
@@ -111,7 +111,7 @@ async function presentForegroundNotification(notification: PushNotificationSchem
 
 export default function NativePushRegistration() {
   useEffect(() => {
-    if (!Capacitor.isNativePlatform() || nativePushStarted) return;
+    if (IS_STAGING_BUILD || !Capacitor.isNativePlatform() || nativePushStarted) return;
     nativePushStarted = true;
     let disposed = false;
     let authTimer = 0;

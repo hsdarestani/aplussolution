@@ -1,0 +1,47 @@
+name: Configure and test live KI staging
+on:
+  push:
+    branches: [codex/ki-assistant-staging]
+    paths:
+      - '.github/workflows/ki-staging-provider-qa.yml'
+      - 'ops/ki-staging/configure-provider.sh'
+      - 'ops/ki-staging/check_live.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ki-assistant-live-qa
+  cancel-in-progress: false
+jobs:
+  live:
+    if: github.ref_name == 'codex/ki-assistant-staging'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      TARGET: ${{ secrets.STRATO_HOST }}
+      SSH_KEY: ${{ secrets.STRATO_SSH_PRIVATE_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Load the approved AI provider on staging and check the external API
+        run: |
+          set -euo pipefail
+          umask 077
+          test -n "$TARGET" && test -n "$SSH_KEY"
+          key="$RUNNER_TEMP/staging.key"
+          export QA_PASSWORD_FILE="$RUNNER_TEMP/qa-admin.password"
+          trap 'rm -f "$key" "$QA_PASSWORD_FILE"' EXIT
+          printf '%s\n' "$SSH_KEY" > "$key"
+          options=(-i "$key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=12)
+          remote="root@$TARGET"
+          for attempt in $(seq 1 72); do
+            status="$(curl -sSo /dev/null -w '%{http_code}' --max-time 10 https://staging.app.aplus-solution.de/api/assistant/status/ || true)"
+            if [[ "$status" == 401 ]]; then break; fi
+            sleep 12
+          done
+          test "$status" = 401
+          ssh "${options[@]}" "$remote" bash -s < ops/ki-staging/configure-provider.sh
+          ssh "${options[@]}" "$remote" 'cat /opt/aplussolution-staging/ki-runtime/admin-password' > "$QA_PASSWORD_FILE"
+          QA_WORKER_TOKEN="$(ssh "${options[@]}" "$remote" 'cd /opt/aplussolution-staging/ki-runtime && docker compose -p aplus_staging --env-file image.env -f staging.compose.yml exec -T staging_backend python manage.py shell -c "from core.models import User; from rest_framework_simplejwt.tokens import AccessToken; print(AccessToken.for_user(User.objects.get(email=\"dana.fixture@example.test\")))"' | tail -1)"
+          export QA_WORKER_TOKEN
+          python -m pip install --quiet httpx
+          python ops/ki-staging/check_live.py

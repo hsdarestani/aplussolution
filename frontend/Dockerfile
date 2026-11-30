@@ -1,6 +1,8 @@
 FROM node:20-alpine AS build
 WORKDIR /app
 ARG VITE_API_URL
+ARG VITE_APP_ENV
+ENV VITE_APP_ENV=$VITE_APP_ENV
 ENV VITE_API_URL=$VITE_API_URL
 COPY package.json ./
 RUN npm install --no-audit --no-fund

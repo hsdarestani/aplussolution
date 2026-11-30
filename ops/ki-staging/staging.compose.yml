@@ -1,0 +1,23 @@
+services:
+  staging_backend:
+    image: ${KI_BACKEND_IMAGE:?}
+    restart: unless-stopped
+    env_file: ./backend.env
+    command: gunicorn config.wsgi:application --bind 0.0.0.0:8000 --workers 1 --threads 4 --timeout 90
+    volumes:
+      - ./ops:/ki-ops:ro
+    networks:
+      default: {}
+
+  staging_frontend:
+    image: ${KI_FRONTEND_IMAGE:?}
+    restart: unless-stopped
+    volumes:
+      - /opt/aplussolution-staging/ki-releases:/usr/share/nginx/html/qa-builds:ro
+    networks:
+      default: {}
+
+networks:
+  default:
+    external: true
+    name: aplus_staging_default

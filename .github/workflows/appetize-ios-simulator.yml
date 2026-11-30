@@ -9,12 +9,17 @@ on:
       - 'frontend/src/test/saveSchedulePdf.test.ts'
       - '.github/workflows/appetize-ios-simulator.yml'
   push:
-    branches: [main]
+    branches: [main, codex/ki-assistant-staging]
     paths:
       - '.github/workflows/appetize-ios-simulator.yml'
+      - 'frontend/src/Phase8MobileAttendance.tsx'
 
 permissions:
   contents: read
+
+env:
+  APP_ENV: ${{ github.ref_name == 'codex/ki-assistant-staging' && 'staging' || 'production' }}
+  VITE_APP_ENV: ${{ github.ref_name == 'codex/ki-assistant-staging' && 'staging' || 'production' }}
 
 jobs:
   ios-simulator:
@@ -33,7 +38,7 @@ jobs:
       - name: Build production frontend and native iOS project
         working-directory: frontend
         env:
-          VITE_API_URL: https://app.aplus-solution.de/api
+          VITE_API_URL: ${{ github.ref_name == 'codex/ki-assistant-staging' && 'https://staging.app.aplus-solution.de/api' || 'https://app.aplus-solution.de/api' }}
           VITE_CALENDAR_DIAGNOSTICS: '1'
         run: |
           set -euo pipefail
@@ -59,7 +64,11 @@ jobs:
           APP_PATH="build/DerivedData/Build/Products/Debug-iphonesimulator/App.app"
           test -d "$APP_PATH"
           test -s "$APP_PATH/App"
-          xcrun lipo -archs "$APP_PATH/App"
+          test "$(xcrun lipo -archs "$APP_PATH/App")" = arm64
+          if [[ "$APP_ENV" == staging ]]; then
+            test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP_PATH/Info.plist")" = de.aplussolution.staging
+            grep -Rql 'https://staging.app.aplus-solution.de/api' "$APP_PATH/public/assets"
+          fi
 
       - name: Package Appetize-ready ZIP containing App.app
         working-directory: frontend/ios
@@ -78,3 +87,80 @@ jobs:
           if-no-files-found: error
           retention-days: 30
           compression-level: 0
+
+      - name: Publish staging ZIP
+        if: github.ref_name == 'codex/ki-assistant-staging'
+        env:
+          TARGET: ${{ secrets.STRATO_HOST }}
+          SSH_KEY: ${{ secrets.STRATO_SSH_PRIVATE_KEY }}
+        run: |
+          cp APlusSolution-Appetize-iOS.zip APlusSolution-Staging-Appetize-iOS.zip
+          bash ops/ki-staging/upload-build.sh APlusSolution-Staging-Appetize-iOS.zip
+
+      - name: Install and launch the staging bundle in an iPhone simulator
+        if: github.ref_name == 'codex/ki-assistant-staging'
+        working-directory: frontend/ios
+        run: |
+          set -euo pipefail
+          simulator="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(x["udid"] for group in reversed(list(d.values())) for x in group if x["name"].startswith("iPhone")))')"
+          xcrun simctl boot "$simulator"
+          xcrun simctl bootstatus "$simulator" -b
+          xcrun simctl install "$simulator" build/DerivedData/Build/Products/Debug-iphonesimulator/App.app
+          xcrun simctl launch "$simulator" de.aplussolution.staging
+
+  android-staging:
+    if: github.ref_name == 'codex/ki-assistant-staging'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: '22'}
+      - uses: actions/setup-java@v5
+        with: {distribution: temurin, java-version: '21'}
+      - name: Build staging-only APK
+        working-directory: frontend
+        env:
+          VITE_API_URL: https://staging.app.aplus-solution.de/api
+        run: |
+          set -euo pipefail
+          npm install --no-audit --no-fund --package-lock=false
+          npm run build
+          npx cap add android
+          npx cap sync android
+          python -m pip install --quiet pillow
+          node scripts/prepare-native.mjs android
+          test ! -e android/app/google-services.json
+          grep -Rql 'https://staging.app.aplus-solution.de/api' android/app/src/main/assets/public/assets
+          cd android
+          ./gradlew assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/APlusSolution-Staging-Android.apk"
+          unzip -t "$GITHUB_WORKSPACE/APlusSolution-Staging-Android.apk" >/dev/null
+          aapt="$(find "$ANDROID_HOME/build-tools" -name aapt | sort -V | tail -1)"
+          test -n "$aapt"
+          "$aapt" dump badging "$GITHUB_WORKSPACE/APlusSolution-Staging-Android.apk" | grep -F "package: name='de.aplussolution.staging'"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: APlusSolution-Staging-Android
+          path: APlusSolution-Staging-Android.apk
+          if-no-files-found: error
+      - name: Publish staging APK
+        env:
+          TARGET: ${{ secrets.STRATO_HOST }}
+          SSH_KEY: ${{ secrets.STRATO_SSH_PRIVATE_KEY }}
+        run: bash ops/ki-staging/upload-build.sh APlusSolution-Staging-Android.apk
+
+  assistant-keyboard-qa:
+    if: github.ref_name == 'codex/ki-assistant-staging'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: '22'}
+      - name: Check assistant keyboard layout and navigation
+        working-directory: frontend
+        run: |
+          npm install --no-audit --no-fund --package-lock=false
+          npx playwright install --with-deps chromium
+          npm run test:e2e -- admin-assistant.spec.ts phase8-wiw-mobile.spec.ts:8
