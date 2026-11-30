@@ -35,7 +35,7 @@ jobs:
           from django.utils import timezone
           from core.models import WorkerProfile, Shift, TimeEntry
           tz=ZoneInfo('Europe/Berlin')
-          start=datetime(2024,10,1,tzinfo=tz)
+          start=datetime(2000,1,1,tzinfo=tz)
           end=datetime(2026,12,1,tzinfo=tz)
           now=min(timezone.now(),end)
           def day(d): return d.astimezone(tz).date().isoformat()
