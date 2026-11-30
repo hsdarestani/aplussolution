@@ -1,0 +1,46 @@
+name: Pin verified production frontend image
+on:
+  push:
+    branches: [ops/ki-production-release-20261130]
+    paths: ['.github/workflows/ki-production-frontend-pin.yml']
+permissions:
+  contents: read
+  packages: read
+concurrency:
+  group: aplus-strato-safe-release-anu-20261021
+  cancel-in-progress: false
+jobs:
+  cutover:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      RELEASE_SHA: c64c3b9128e682f9490f2623b15d7edd36180f7f
+      BACKEND_IMAGE: ghcr.io/hsdarestani/aplus-bluegreen-backend@sha256:0d428bed6b612608bb4ee91e75b2dc1c64d824c3cdc522acd3156ce2fd435fad
+      FRONTEND_IMAGE: ghcr.io/hsdarestani/aplus-bluegreen-frontend@sha256:642d13cb7b210fd4bdb43130b6e4c426cb67170f730163c032babea68576df1b
+      PRIMARY_HOST: ${{ secrets.STRATO_HOST }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Persist verified web revision with the approved frontend image
+        env:
+          SSH_KEY: ${{ secrets.STRATO_SSH_PRIVATE_KEY }}
+          TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test -n "$PRIMARY_HOST" && test -n "$SSH_KEY"
+          umask 077
+          key="$RUNNER_TEMP/strato.key"
+          printf '%s\n' "$SSH_KEY" > "$key"
+          trap 'rm -f "$key"' EXIT
+          opts=(-i "$key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$RUNNER_TEMP/ki-known-hosts" -o ConnectTimeout=15 -o ServerAliveInterval=8 -o ServerAliveCountMax=10)
+          dest="root@$PRIMARY_HOST"
+          transfer="/var/tmp/aplus-ki-web-pin-$GITHUB_RUN_ID"
+          ssh "${opts[@]}" "$dest" "install -d -m 700 '$transfer' '$transfer/registry'"
+          printf '%s' "$TOKEN" | ssh "${opts[@]}" "$dest" "DOCKER_CONFIG='$transfer/registry' docker login ghcr.io -u '$GITHUB_ACTOR' --password-stdin" >/dev/null
+          ssh "${opts[@]}" "$dest" "status=0; DOCKER_CONFIG='$transfer/registry' timeout 300 docker pull '$FRONTEND_IMAGE' || status=\$?; rm -f '$transfer/registry/config.json'; exit \"\$status\""
+          scp "${opts[@]}" deploy/singlehost/ki-production-frontend-pin.sh "$dest:$transfer/"
+          ssh "${opts[@]}" "$dest" "RELEASE_ID='$GITHUB_RUN_ID' FRONTEND_IMAGE='$FRONTEND_IMAGE' BACKEND_IMAGE='$BACKEND_IMAGE' INDEX_SHA256='c8acdbec3e6c8e392a7b36061b815cd0a6fb70e9cb8c46e275620e6d6520fe79' bash '$transfer/ki-production-frontend-pin.sh'"
+      - name: Check published web digest and readiness
+        run: |
+          set -euo pipefail
+          curl -fsS --max-time 15 https://app.aplus-solution.de/api/status/ready/ | grep -Eq '"status"[[:space:]]*:[[:space:]]*"ok"'
+          test "$(curl -fsS --max-time 15 "https://app.aplus-solution.de/?pin=$GITHUB_RUN_ID" | sha256sum | cut -d' ' -f1)" = c8acdbec3e6c8e392a7b36061b815cd0a6fb70e9cb8c46e275620e6d6520fe79
