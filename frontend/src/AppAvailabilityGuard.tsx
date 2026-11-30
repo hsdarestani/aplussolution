@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
+import { API } from './api';
 import './app-availability.css';
 
 type Availability = 'normal' | 'offline' | 'unavailable';
@@ -10,7 +11,7 @@ const CONFIRM_MS = 6000;
 // E2E/localhost has no real backend readiness endpoint. Never mask test pages.
 const ENABLE_AVAILABILITY_GUARD = Capacitor.isNativePlatform() || import.meta.env.PROD || import.meta.env.MODE === 'test';
 const HEALTH_URL = Capacitor.isNativePlatform()
-  ? 'https://app.aplus-solution.de/api/status/ready/'
+  ? `${API}/status/ready/`
   : '/api/status/ready/';
 
 async function checkHealth() {

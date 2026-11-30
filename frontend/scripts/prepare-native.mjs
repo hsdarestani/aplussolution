@@ -30,6 +30,7 @@ function installAndroidLauncherArtwork(manifestPath) {
 }
 
 function installGoogleServices() {
+  if (process.env.APP_ENV === 'staging' && !requirePush) return;
   const targetPath = path.join(cwd, 'android', 'app', 'google-services.json');
   const encoded = String(process.env.GOOGLE_SERVICES_JSON_BASE64 || '').trim();
   const raw = String(process.env.GOOGLE_SERVICES_JSON || '').trim();
