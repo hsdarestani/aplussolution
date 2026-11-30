@@ -96,6 +96,17 @@ jobs:
           cp APlusSolution-Appetize-iOS.zip APlusSolution-Staging-Appetize-iOS.zip
           bash ops/ki-staging/upload-build.sh APlusSolution-Staging-Appetize-iOS.zip
 
+      - name: Install and launch the staging bundle in an iPhone simulator
+        if: github.ref_name == 'codex/ki-assistant-staging'
+        working-directory: frontend/ios
+        run: |
+          set -euo pipefail
+          simulator="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(x["udid"] for group in reversed(list(d.values())) for x in group if x["name"].startswith("iPhone")))')"
+          xcrun simctl boot "$simulator"
+          xcrun simctl bootstatus "$simulator" -b
+          xcrun simctl install "$simulator" build/DerivedData/Build/Products/Debug-iphonesimulator/App.app
+          xcrun simctl launch "$simulator" de.aplussolution.staging
+
   android-staging:
     if: github.ref_name == 'codex/ki-assistant-staging'
     runs-on: ubuntu-latest

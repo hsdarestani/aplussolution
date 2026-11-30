@@ -282,7 +282,7 @@ function patchIos() {
   plist = ensurePlistBooleanKey(plist, 'UIFileSharingEnabled', true);
   plist = ensurePlistBooleanKey(plist, 'LSSupportsOpeningDocumentsInPlace', true);
   fs.writeFileSync(plistPath, plist);
-  patchIosPush();
+  if (process.env.APP_ENV !== 'staging' || requirePush) patchIosPush();
   patchIosCalendarSubscription();
   patchIosFilePrivacy();
   console.log('Prepared iOS foreground-location purpose strings, export compliance and native push.');
