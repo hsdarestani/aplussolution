@@ -10,7 +10,7 @@ permissions:
 jobs:
   reconcile:
     runs-on: ubuntu-latest
-    timeout-minutes: 6
+    timeout-minutes: 10
     env:
       STRATO_HOST: ${{ secrets.STRATO_HOST }}
       STRATO_SSH_PRIVATE_KEY: ${{ secrets.STRATO_SSH_PRIVATE_KEY }}
@@ -32,5 +32,52 @@ jobs:
           print("reports.__package__ = 'core'")
           print("exec(compile(" + repr(source) + ", '<assistant reporting>', 'exec'), reports.__dict__)")
           print(Path('scripts/assistant_readonly_qa.py').read_text())
+          query_intent = Path('backend/core/assistant_intent.py').read_text()
+          print("import sys, core")
+          print("sys.modules['core.assistant_reporting'] = reports")
+          print("core.assistant_reporting = reports")
+          print("intent = types.ModuleType('core.assistant_live_intent_probe')")
+          print("intent.__package__ = 'core'")
+          print("exec(compile(" + repr(query_intent) + ", '<assistant intent>', 'exec'), intent.__dict__)")
+          print(Path('scripts/assistant_provider_qa.py').read_text())
           PY
           timeout 160 ssh -i "$key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=2 root@"$STRATO_HOST" "cd /opt/aplussolution && docker compose exec -T -e PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=8000' backend python manage.py shell" < "$RUNNER_TEMP/assistant-readonly.py"
+
+
+      - name: Read isolated staging schema version
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$STRATO_HOST" && test -n "$STRATO_SSH_PRIVATE_KEY"
+          umask 077
+          key="$RUNNER_TEMP/assistant-staging-readonly.key"
+          printf '%s\n' "$STRATO_SSH_PRIVATE_KEY" > "$key"
+          trap 'rm -f "$key"' EXIT
+          timeout 35 ssh -i "$key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 root@"$STRATO_HOST" 'bash -s' <<'REMOTE'
+          set -euo pipefail
+          cd /opt/aplussolution-staging
+          docker compose -p aplus_staging -f docker-compose.staging.yml exec -T -e PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=5000' staging_db sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc "SELECT name FROM django_migrations WHERE app = '\''core'\'' ORDER BY name DESC LIMIT 1"'
+          REMOTE
+
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: '22'}
+      - uses: actions/setup-java@v5
+        with: {distribution: temurin, java-version: '21'}
+      - name: Compile Android app on the review source
+        working-directory: frontend
+        env: {VITE_API_URL: 'https://app.aplus-solution.de/api'}
+        run: |
+          npm install --no-audit --no-fund --package-lock=false
+          npm run build
+          npx cap add android
+          npx cap sync android
+          python3 -m pip install --quiet --disable-pip-version-check pillow
+          node scripts/prepare-native.mjs android
+          cd android
+          ./gradlew bundleRelease
+          test -f app/build/outputs/bundle/release/app-release.aab
