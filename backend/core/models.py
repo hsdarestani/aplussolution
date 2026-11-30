@@ -256,6 +256,12 @@ class TimeEntry(TimestampedModel):
     wiw_payload = models.JSONField(default=dict, blank=True)
     wiw_synced_at = models.DateTimeField(blank=True, null=True)
 
+    class Meta:
+        indexes = [
+            models.Index(fields=['clock_in'], name='assistant_time_range_idx'),
+            models.Index(fields=['worker', 'clock_in'], name='assistant_time_worker_idx'),
+        ]
+
     @property
     def effective_break_minutes(self):
         if self.break_minutes is not None:
@@ -654,3 +660,4 @@ class WorkingTimeSyncLog(TimestampedModel):
 # registers them as models of the core app and existing `from core.models import *`
 # call sites keep working.
 from .shift_plan_models import ShiftPlanAttachment, ShiftPlanDocument  # noqa: E402,F401
+from .assistant_models import AssistantConfiguration, AssistantConversation, AssistantTurn, AssistantUsage  # noqa: E402,F401

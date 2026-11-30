@@ -37,11 +37,12 @@ function reportDateLabel(value: string) {
   }).format(new Date(Date.UTC(year, month - 1, day, 12)));
 }
 
-function firstOfMonth(date: Date) { return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1, 12)); }
+function firstOfMonth(date: Date) { const [year, month] = dayKey(date.toISOString()).split('-').map(Number); return new Date(Date.UTC(year, month - 1, 1, 12)); }
 function monthStart(offset: number, from = firstOfMonth(new Date())) { return new Date(Date.UTC(from.getUTCFullYear(), from.getUTCMonth() + offset, 1, 12)); }
 function key(date: Date) { return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}`; }
-function label(start: Date, end: Date) { return `1. ${fmtMonth(start)} – 1. ${fmtMonth(end)} ${end.getUTCFullYear()}`; }
-function shortLabel(start: Date, end: Date) { return `${start.getUTCDate()}. ${fmtMonthShort(start)} – ${end.getUTCDate()}. ${fmtMonthShort(end)} ${end.getUTCFullYear()}`; }
+function lastOfMonth(end: Date) { return new Date(Date.UTC(end.getUTCFullYear(), end.getUTCMonth(), 0, 12)); }
+function label(start: Date, end: Date) { const last = lastOfMonth(end); return `1. ${fmtMonth(start)} – ${last.getUTCDate()}. ${fmtMonth(last)} ${last.getUTCFullYear()}`; }
+function shortLabel(start: Date, end: Date) { const last = lastOfMonth(end); return `${start.getUTCDate()}. ${fmtMonthShort(start)} – ${last.getUTCDate()}. ${fmtMonthShort(last)} ${last.getUTCFullYear()}`; }
 function monthDistance(newer: Date, older: Date) { return (newer.getUTCFullYear() - older.getUTCFullYear()) * 12 + (newer.getUTCMonth() - older.getUTCMonth()); }
 function entryMinutes(entry: any) {
   if (Number.isFinite(Number(entry?.worked_minutes))) return Math.max(0, Number(entry.worked_minutes));
@@ -69,7 +70,8 @@ function addInputMinutes(value: string, minutes: number) {
 }
 function defaultInput(period?: { start: Date; end: Date }) {
   const now = new Date();
-  const candidate = period && (now < period.start || now >= period.end) ? new Date(period.start.getTime() + 10 * 60 * 60 * 1000) : now;
+  if (period && attendanceMonthKey(now.toISOString()) !== key(period.start)) return `${key(period.start)}-01T10:00`;
+  const candidate = now;
   const rounded = new Date(candidate);
   rounded.setMinutes(Math.floor(rounded.getMinutes() / 15) * 15, 0, 0);
   return inputDateTime(rounded.toISOString());
@@ -78,6 +80,10 @@ function dayKey(value: string) {
   const parts = new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date(value));
   const values = Object.fromEntries(parts.filter((part) => part.type !== 'literal').map((part) => [part.type, part.value]));
   return `${values.year}-${values.month}-${values.day}`;
+}
+export function attendanceMonthKey(value?: string) {
+  if (!value || Number.isNaN(new Date(value).getTime())) return '';
+  return dayKey(value).slice(0, 7);
 }
 function unpack(payload: any) { return Array.isArray(payload) ? payload : payload?.results || []; }
 
@@ -187,8 +193,7 @@ export default function Phase8MobileAttendance({ data, showWorker = false, isAdm
   const periodEntries = useMemo(() => {
     if (!period) return [];
     return history.filter((entry: any) => {
-      const value = new Date(entry.clock_in).getTime();
-      return value >= period.start.getTime() && value < period.end.getTime();
+      return attendanceMonthKey(entry.clock_in) === period.key;
     });
   }, [history, period]);
   const periodWorkers = useMemo(() => {
@@ -591,8 +596,7 @@ export default function Phase8MobileAttendance({ data, showWorker = false, isAdm
     </section>}
     {periods.map((item) => {
       const entries = history.filter((entry: any) => {
-        const value = new Date(entry.clock_in).getTime();
-        return value >= item.start.getTime() && value < item.end.getTime();
+        return attendanceMonthKey(entry.clock_in) === item.key;
       });
       const minutes = entries.reduce((sum: number, entry: any) => sum + entryMinutes(entry), 0);
       const hasTime = entries.length > 0;

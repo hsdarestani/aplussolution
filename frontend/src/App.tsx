@@ -46,6 +46,7 @@ import {
   refreshOutline,
   settingsOutline,
   starOutline,
+  sparklesOutline,
   stopwatchOutline,
   trashOutline,
   walletOutline,
@@ -69,6 +70,8 @@ import MobileMoreMenu from './MobileMoreMenu';
 import { akteHref, openAkte } from './entityNavigation';
 import { openAppleCalendarSubscription } from './appleCalendarSubscription';
 
+const Assistant = React.lazy(() => import('./Assistant'));
+
 type View =
   | 'dashboard'
   | 'schedule'
@@ -84,9 +87,10 @@ type View =
   | 'operations'
   | 'payroll'
   | 'settings'
-  | 'akte';
+  | 'akte'
+  | 'assistant';
 
-const APP_VIEWS: View[] = ['dashboard', 'schedule', 'time', 'contracts', 'documents', 'orders', 'people', 'messages', 'ranking', 'ratings', 'profile', 'operations', 'payroll', 'settings', 'akte'];
+const APP_VIEWS: View[] = ['dashboard', 'schedule', 'time', 'contracts', 'documents', 'orders', 'people', 'messages', 'ranking', 'ratings', 'profile', 'operations', 'payroll', 'settings', 'akte', 'assistant'];
 
 const icons: Record<string, string> = {
   dashboard: homeOutline,
@@ -103,6 +107,7 @@ const icons: Record<string, string> = {
   operations: refreshOutline,
   payroll: walletOutline,
   settings: settingsOutline,
+  assistant: sparklesOutline,
 };
 
 const nav: Record<string, [View, string][]> = {
@@ -3193,6 +3198,24 @@ export default function App() {
   const [user, setUser] = useState<User | null>(null);
   const [ready, setReady] = useState(false);
   const [view, setView] = useState<View>('dashboard');
+  const [assistantAccess, setAssistantAccess] = useState('');
+  const assistantUser = user && isManager(user) ? user.id : '';
+  const assistantEnabled = Boolean(assistantUser && assistantUser === assistantAccess);
+  useEffect(() => {
+    if (!assistantUser) return;
+    const controller = new AbortController();
+    const refresh = () => {
+      api<{ enabled: boolean }>('assistant/status/', { signal: controller.signal })
+        .then(({ enabled }) => { if (!controller.signal.aborted) setAssistantAccess(enabled ? assistantUser : ''); })
+        .catch(() => { if (!controller.signal.aborted) setAssistantAccess(''); });
+    };
+    refresh();
+    window.addEventListener('assistant-configuration-changed', refresh);
+    return () => {
+      controller.abort();
+      window.removeEventListener('assistant-configuration-changed', refresh);
+    };
+  }, [assistantUser]);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [mobileViewport, setMobileViewport] = useState(() =>
     typeof window !== 'undefined' && window.matchMedia('(max-width: 900px)').matches
@@ -3347,7 +3370,8 @@ export default function App() {
     );
   if (!user) return <IonApp><Login done={setUser} /></IonApp>;
 
-  const items = nav[user.role] || nav.worker;
+  const items: [View, string][] = [...(nav[user.role] || nav.worker)];
+  if (assistantEnabled) items.push(['assistant', 'KI-Assistent']);
   // Desktop customer sidebar intentionally stays simpler than the mobile navigation.
   // Keep `items` untouched so the existing mobile client portal is not changed.
   const baseDesktopItems = user.role === 'client'
@@ -3359,6 +3383,7 @@ export default function App() {
       : [item])
     : baseDesktopItems;
   const primaryViews: View[] = ['dashboard', 'schedule', 'time'];
+  if (assistantEnabled) primaryViews.push('assistant');
   const mobilePrimaryItems = items.filter(([key]) => primaryViews.includes(key));
   const mobileMoreItems = items.filter(([key]) => !primaryViews.includes(key));
   const currentLabel = view === 'profile' ? 'Profil' : view === 'akte' ? 'Digitale Akte' : view === 'payroll' ? 'Arbeitszeit & Lohnkonto' : items.find(([key]) => key === view)?.[1] || 'A+ Solution';
@@ -3413,6 +3438,9 @@ export default function App() {
   else if (view === 'operations') content = <Operations user={user} />;
   else if (view === 'payroll') content = isManager(user) ? <PayrollWorkspaceEnhancer standalone /> : <Dashboard user={user} navigate={navigateTo} />;
   else if (view === 'akte') content = <AktePage user={user} />;
+  else if (view === 'assistant' && assistantEnabled) content = (
+    <React.Suspense fallback={<IonSpinner aria-label="KI-Assistent wird geladen" />}><Assistant key={user.id} /></React.Suspense>
+  );
 
   if (mobileMenuOpen) {
     content = <MobileMoreMenu user={user} items={mobileMoreItems as [string,string][]} view={view} navigate={navigateTo} onLogout={logout} />;
@@ -3487,14 +3515,14 @@ export default function App() {
                 <div className="ap-workspace-meta"><time dateTime={new Date().toISOString().slice(0, 10)}>{new Date().toLocaleDateString('de-DE', { timeZone: 'Europe/Berlin', weekday: 'long', day: '2-digit', month: 'long' })}</time><button type="button" onClick={() => navigateTo('profile')} aria-label="Profil öffnen"><span>{user.name[0]}</span><b>{user.name}</b></button></div>
               </header>}
               <React.Fragment key={view === 'payroll' ? 'payroll-stable' : `resume-${resumeGeneration}`}>
-                {isManager(user) && view !== 'time' && !(view === 'schedule' && mobileViewport) && <GlobalSearch onNavigate={navigateTo} />}
+                {isManager(user) && view !== 'time' && view !== 'assistant' && !(view === 'schedule' && mobileViewport) && <GlobalSearch onNavigate={navigateTo} />}
                 {content}
               </React.Fragment>
             </main>
           </div>
         </IonContent>
 
-        <nav className="mobile-tabbar" aria-label="Hauptnavigation">
+        <nav className="mobile-tabbar" data-assistant={assistantEnabled || undefined} aria-label="Hauptnavigation">
           {mobilePrimaryItems.map(([key, label]) => (
             <button
               type="button"

@@ -85,3 +85,10 @@ WORKING_TIME_DEFAULT_HOURLY_RATE=os.getenv('WORKING_TIME_DEFAULT_HOURLY_RATE','0
 
 # Premium enterprise settings (SAML/SSO). Kept in a separate module so IdP secrets remain environment-only.
 from .premium_settings import *  # noqa: F401,F403,E402
+
+# Assistant overrides are restricted to models explicitly configured on the server.
+ADMIN_ASSISTANT_MODELS = [model.strip() for model in os.getenv('ADMIN_ASSISTANT_MODELS', '').split(',') if model.strip()]
+# JSON map of model to [input USD per million, output USD per million].
+ADMIN_ASSISTANT_PRICES = os.getenv('ADMIN_ASSISTANT_PRICES', '{}')
+# Default to one streaming request at a time on the two-worker blue-green service.
+ADMIN_ASSISTANT_CONCURRENT_CHATS = max(1, int(os.getenv('ADMIN_ASSISTANT_CONCURRENT_CHATS', '1')))
