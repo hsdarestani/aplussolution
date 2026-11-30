@@ -3,6 +3,7 @@ from datetime import datetime, timedelta
 from django.db.models import Q
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
+from django.views.decorators.gzip import gzip_page
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
 
@@ -67,6 +68,7 @@ def _is_imported_wiw_entry(entry):
     return bool(str(getattr(entry, 'wiw_time_id', '') or '').strip())
 
 
+@gzip_page
 @api_view(['GET'])
 def employee_attendance_home(request):
     if request.user.role != User.Role.WORKER:
@@ -106,13 +108,13 @@ def employee_attendance_home(request):
 
     # Closed historical entries still belong in payroll/history. Forgotten open
     # timers, however, must never inflate the monthly total.
-    month_entries = TimeEntry.objects.select_related('shift').filter(
-        worker=worker,
-        clock_in__gte=month_start,
-        clock_in__lt=month_end,
-        clock_out__isnull=False,
+    # Reuse the same evaluated history for totals and serialization, so the
+    # response stays consistent and does not query this month's rows twice.
+    history = list(history_qs)
+    month_worked_minutes = sum(
+        entry.worked_minutes for entry in history
+        if month_start <= entry.clock_in < month_end
     )
-    month_worked_minutes = sum(entry.worked_minutes for entry in month_entries)
 
     ownership = Q(slots__worker=worker, slots__status='claimed') | Q(worker=worker)
     eligible_shift = None
@@ -148,11 +150,12 @@ def employee_attendance_home(request):
         'pending_shift_report': ShiftApiSerializer(pending_report_shift, context={'request': request}).data if pending_report_shift else None,
         'month_worked_minutes': month_worked_minutes,
         'pending_corrections': sum(1 for item in corrections if item.status == TimeEntryCorrection.Status.PENDING),
-        'history': TimeEntrySerializer(history_qs, many=True, context={'request': request}).data,
+        'history': TimeEntrySerializer(history, many=True, context={'request': request}).data,
         'corrections': [correction_payload(item) for item in corrections],
     })
 
 
+@gzip_page
 @api_view(['GET'])
 def attendance_history(request):
     if request.user.role == User.Role.WORKER:
@@ -165,10 +168,10 @@ def attendance_history(request):
     queryset = queryset.select_related('shift__position', 'worker__user').filter(
         clock_out__isnull=False,
     ).order_by('-clock_in')
-    return Response({
-        'count': queryset.count(),
-        'history': TimeEntrySerializer(queryset, many=True, context={'request': request}).data,
-    })
+    # The legacy mobile client needs the full archive. Keep every field and
+    # derive the count from the serialized result instead of a second query.
+    history = TimeEntrySerializer(queryset, many=True, context={'request': request}).data
+    return Response({'count': len(history), 'history': history})
 
 
 @api_view(['POST'])
