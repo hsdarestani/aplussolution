@@ -4,7 +4,7 @@ from django.conf import settings
 
 today = date(2026, 11, 30)
 
-def check(question, expected, previous=None, previous_question=''):
+def check(case, question, expected, previous=None, previous_question=''):
     try:
         actual, usage = intent.interpret(question, previous or {}, previous_question, settings.OPENAI_MODEL, today)
     except intent.IntentError as exc:
@@ -12,8 +12,9 @@ def check(question, expected, previous=None, previous_question=''):
         response = getattr(cause, 'response', None)
         code = response.status_code if response is not None else 'none'
         raise SystemExit(f'LIVE_PROVIDER=unavailable code={code}') from None
-    if any(actual.get(key) != value for key, value in expected.items()):
-        raise SystemExit(f'LIVE_PROVIDER=unexpected_intent tool={actual.get("tool", "unknown")}')
+    mismatches = {key: actual.get(key) for key, value in expected.items() if actual.get(key) != value}
+    if mismatches:
+        raise SystemExit(f'LIVE_PROVIDER=unexpected_intent case={case} differences={mismatches}')
     return actual, sum(usage)
 
 tests = [
@@ -39,7 +40,7 @@ previous = None
 previous_question = ''
 tokens = 0
 for n, (question, expected) in enumerate(tests):
-    previous, used = check(question, expected, previous if n in (1, 2) else None,
+    previous, used = check(n + 1, question, expected, previous if n in (1, 2) else None,
                            previous_question if n in (1, 2) else '')
     previous_question = question
     tokens += used
