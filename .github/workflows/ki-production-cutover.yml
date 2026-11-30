@@ -1,4 +1,4 @@
-name: A+ Solution guarded low-memory production release
+name: A+ Solution guarded low-memory production release retry
 on:
   push:
     branches: [ops/ki-production-release-20261130]

@@ -9,7 +9,8 @@ from django.conf import settings
 from django.utils import timezone
 from rest_framework_simplejwt.tokens import AccessToken
 
-from core.models import AssistantConfiguration, AssistantUsage, Shift, ShiftSlot, TimeEntry, User
+from core.models import AssistantConfiguration, AssistantUsage, Shift, TimeEntry, User
+from core.shift_slots import ShiftSlot
 
 api = 'https://app.aplus-solution.de/api'
 session = requests.Session()

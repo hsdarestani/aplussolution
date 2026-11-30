@@ -40,7 +40,12 @@ test "$(docker compose exec -T db sh -ec 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_
 test "$(df -Pm /var/lib/docker | awk 'END{print $4}')" -ge 3000
 (cd "$backup" && sha256sum -c database.sha256)
 docker image inspect "$BACKEND_IMAGE" >/dev/null
-test ! -e "$archive" && test ! -e "$web_archive" && test ! -e "/tmp/aplus-frontend-$RELEASE_SHA.tar.gz"
+test ! -e "$archive" && test ! -e "/tmp/aplus-frontend-$RELEASE_SHA.tar.gz"
+if test -e "$web_archive"; then
+  test -s "$web_archive/previous/index.html"
+  test "$(sha256sum "$web_archive/previous/index.html" | awk '{print $1}')" = "$old_web_hash"
+  mv "$web_archive" "$TRANSFER/previous-rolled-back-web-release"
+fi
 test -s "$TRANSFER/web.tar.gz"
 docker exec "$frontend_cid" test -w "$root"
 docker compose exec -T backend python manage.py migrate --check </dev/null
@@ -121,11 +126,22 @@ printf 'services:\n  backend:\n    image: %s\n' "$BACKEND_IMAGE" > "$TRANSFER/mi
 candidate=(docker compose -f docker-compose.yml -f docker-compose.override.yml -f "$TRANSFER/migration.yml" run --rm --no-deps --pull never -T --entrypoint python)
 plan="$(timeout 65 "${candidate[@]}" -e 'PGOPTIONS=-c default_transaction_read_only=on -c statement_timeout=10000' backend manage.py migrate --plan </dev/null)"
 mapfile -t pending < <(grep -E '^[[:alnum:]_]+\.[[:alnum:]_]+$' <<< "$plan")
-test "${#pending[@]}" = 2
-test "${pending[0]}" = core.0063_assistant_reporting
-test "${pending[1]}" = core.0064_assistant_time_indexes
-timeout 75 "${candidate[@]}" -e 'PGOPTIONS=-c lock_timeout=3000 -c statement_timeout=15000 -c max_parallel_maintenance_workers=0' backend manage.py migrate --noinput </dev/null
-echo ADDITIVE_MIGRATIONS_APPLIED=yes
+case "${#pending[@]}" in
+  0)
+    grep -q 'No planned migration operations' <<< "$plan"
+    applied="$(timeout 65 "${candidate[@]}" -e 'PGOPTIONS=-c default_transaction_read_only=on -c statement_timeout=10000' backend manage.py showmigrations core </dev/null)"
+    grep -Fq '[X] 0063_assistant_reporting' <<< "$applied"
+    grep -Fq '[X] 0064_assistant_time_indexes' <<< "$applied"
+    echo ADDITIVE_MIGRATIONS_ALREADY_APPLIED=yes
+    ;;
+  2)
+    test "${pending[0]}" = core.0063_assistant_reporting
+    test "${pending[1]}" = core.0064_assistant_time_indexes
+    timeout 75 "${candidate[@]}" -e 'PGOPTIONS=-c lock_timeout=3000 -c statement_timeout=15000 -c max_parallel_maintenance_workers=0' backend manage.py migrate --noinput </dev/null
+    echo ADDITIVE_MIGRATIONS_APPLIED=yes
+    ;;
+  *) echo ABORT_UNEXPECTED_MIGRATION_PLAN; exit 2 ;;
+esac
 
 if systemctl is-active --quiet aplus-primary-ensure.timer; then
   systemd-run --quiet --unit="$primary_timer" --on-active=10m /bin/systemctl start aplus-primary-ensure.timer
