@@ -45,8 +45,9 @@ jobs:
           REMOTE
           grep '^REPORT_JSON=' "$D/raw" | sed 's/^REPORT_JSON=//' > "$D/report.json"
           test -s "$D/report.json"
+          gzip -9 -c "$D/report.json" > "$D/report.gz"
           openssl rand -hex 32 > "$D/pass"
-          openssl enc -aes-256-cbc -salt -pbkdf2 -iter 200000 -in "$D/report.json" -out "$D/report.enc" -pass file:"$D/pass"
+          openssl enc -aes-256-cbc -salt -pbkdf2 -iter 200000 -in "$D/report.gz" -out "$D/report.enc" -pass file:"$D/pass"
           openssl pkeyutl -encrypt -pubin -inkey "$D/pub.pem" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -in "$D/pass" -out "$D/pass.enc"
           echo "KEY_ENC=$(base64 -w0 "$D/pass.enc")"
           echo "REPORT_ENC=$(base64 -w0 "$D/report.enc")"
