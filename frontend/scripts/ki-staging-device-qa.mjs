@@ -8,10 +8,10 @@ const androidPackage = 'de.aplussolution.staging';
 const base = 'https://staging.app.aplus-solution.de';
 const question = 'Wie viele Schichten und Arbeitstage hatte Dana Fixture vom 01.01.2026 bis zum 30.06.2026?';
 
-async function verify(page, native) {
+async function verify(page, native, device) {
   page.setDefaultTimeout(30000);
-  await page.locator('input[type="text"]').fill(email);
-  await page.locator('input[type="password"]').fill(password);
+  await page.locator('.login-card input').first().fill(email);
+  await page.locator('.login-card input[type="password"]').fill(password);
   const loggedIn = page.waitForResponse(response => response.url().endsWith('/api/auth/login/'));
   await page.getByRole('button', { name: 'Anmelden', exact: true }).click();
   assert.equal((await loggedIn).status(), 200);
@@ -50,9 +50,29 @@ async function verify(page, native) {
     const fileFetched = page.waitForResponse(response => response.url().includes('/evidence/?file=pdf'));
     await assistant.getByRole('button', { name: 'Herunterladen' }).click();
     assert.equal((await fileFetched).status(), 200);
+    await page.waitForFunction(async () => {
+      try {
+        const file = await window.Capacitor.Plugins.Filesystem.stat({ directory: 'DOCUMENTS', path: 'Downloads/Aplus-Bericht.pdf' });
+        return file.size > 0;
+      } catch { return false; }
+    });
+    const shareFetched = page.waitForResponse(response => response.url().includes('/evidence/?file=pdf'));
+    await assistant.getByRole('button', { name: 'Teilen' }).click();
+    assert.equal((await shareFetched).status(), 200);
+    let chooser = false;
+    for (let attempt = 0; attempt < 12; attempt++) {
+      const activities = (await device.shell('dumpsys activity activities')).toString();
+      if (/ChooserActivity|IntentResolver/i.test(activities)) {
+        chooser = true;
+        break;
+      }
+      await new Promise(resolve => setTimeout(resolve, 1000));
+    }
+    assert.ok(chooser, 'Android system share dialog did not open');
+    await device.shell('input keyevent 4');
   }
   console.log(native
-    ? 'STAGING_ANDROID=PASS APK launch, login, bottom navigation, real model response and PDF endpoint'
+    ? 'STAGING_ANDROID=PASS APK launch, login, bottom navigation, real model response and PDF saved locally and sharesheet opened'
     : 'STAGING_BROWSER=PASS login, responsive bottom navigation, light/dark, live model response and native browser PDF download');
 }
 
@@ -62,7 +82,18 @@ if (process.argv.includes('--android')) {
   try {
     await device.shell('am start -n de.aplussolution.staging/.MainActivity');
     const view = await device.webView({ pkg: androidPackage }, { timeout: 45000 });
-    await verify(await view.page(), true);
+    const page = await view.page();
+    page.on('pageerror', error => console.log('Native JS error:', error.message));
+    try {
+      await page.goto('https://localhost/', { waitUntil: 'domcontentloaded' });
+      await verify(page, true, device);
+    } catch (error) {
+      console.log('Native WebView state:', new URL(page.url()).origin, await page.title(),
+        (await page.locator('body').innerText({ timeout: 3000 }).catch(() => '')).slice(0, 500));
+      const trace = (await device.shell('logcat -d -s Capacitor/Console:W chromium:W')).toString();
+      console.log(trace.split('\n').filter(line => /Uncaught|ERR_|SyntaxError/i.test(line)).slice(-12).join('\n'));
+      throw error;
+    }
   } finally {
     await device.close();
   }
