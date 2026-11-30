@@ -21,7 +21,7 @@ jobs:
           D="$(mktemp -d)"
           trap 'rm -rf "$D"' EXIT
           printf '%s\n' "$STRATO_SSH_PRIVATE_KEY" > "$D/key"
-          printf '%s' 'LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUlJQm9qQU5CZ2txaGtpRzl3MEJBUUVGQUFPQ0FZOEFNSUlCaWdLQ0FZRUEzeFpWZmdlL2k1TlFVTnAydEVQMApqMERuUTZPc2xpZXJub0F1MzNIWDJTVWhwdVROb2JCc3FkNjFRZVFwRDREcGxjSjkrRGdjTWhseUVoSEF0VHZmCnRyVHU3VmdTallvVUIrTkxDT0ZRQmxzS2pEZW9HdElzeEE0dERoNWhRL1FmQ2tGajdNS05xRFQ3YjVtWndOTnYKbXMyWWk0VXk1cnRBYnpTMHZkUkxNcE9BSUl1a0FpWGNvejMzWHYxWGMxTzNxdEs2UlJrdHBYd29rU0EwTGUyLwpCZ1hJd3NzWmd6TzJVc0FCN0pGeEFoNElTTHRqU2ZDUjFvcWZPejhEKzVUanJsUSs2NXJTemZTUmxQZ3pYM09NCjd0c01ORWxFejdoV2EyVFdJN0xIZU1ZQWlsU2U2cnFCdE1qdklMQVVCVCtEOFlHZmF3QzRIU3NUR0FtTEdScEsKZzZBNWFocE1qQWoxaUVpek1pckFidVBxYWFLT3QyUUd3OVd0K1l2aXhjWGVsb3FzZXpFQVp0Ykd2MEZjQXV5WQpSLzlSaDNQVHFWWk1VK1ZmTU45UjlnR290bG11dTFFMmFuMFVTUTUxbzVxaHhxZ25TSzVMNzNiY0JScVFqRjFJCjdvMVoyalJwV0hCY3ZKQ3RnSTRQTTJnR0tSSjJwRDJXdXc3c2FNb2pEYXd4QWdNQkFBRT0KLS0tLS1FTkQgUFVCTElDIEtFWS0tLS0tCg==' | base64 -d > "$D/pub.pem"
+          printf '%s' 'LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUlJQklqQU5CZ2txaGtpRzl3MEJBUUVGQUFPQ0FROEFNSUlCQ2dLQ0FRRUFtTjJseDNhM0lrbVovMEVRWGxDWQp6cFRxcjF4TkpUdFJxTTZ1T2svd3QxbDB5Vmpmb2p1d0dWa3BuMmtSc1FjQys3SUM3dFFxSFRHTlBTVUlkeG52CjlGVFdKN0ZnamU3WUpSZmxzblZHeHRNZytxWEFWNXl0QURrOXQzbzRvVmorWEhSMG4vd0IrYVBTOFZDN08yd3EKZ3d6UFFXcFYyVkFUTk0wYjFkZkFLdExhSG15ZGxaSWNLeUl1NWhIZDQvS2VYL0x3RXF3RUZ4Z04xOWQ3QWZmSwpHc1B1Wm5HVjZvekxtSzh6a3d1T05uaU1tUXNrdStlR0RXZHhHblk0eXVWeDNReFc5UDhQSzZVWUxNUi9Da3QrClEzSk41TnZvdHEvMWJPUE1acngzU3ZhMGNZd0kxR1IwRlkyYTRjM0VzOFRiUGhjM1UvTVJ2TGR2K1hzQ2JEOTgKcVFJREFRQUIKLS0tLS1FTkQgUFVCTElDIEtFWS0tLS0tCg==' | base64 -d > "$D/pub.pem"
           ssh -i "$D/key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=15 root@"$STRATO_HOST" 'bash -s' > "$D/raw" <<'REMOTE'
           set -euo pipefail
           cd /opt/aplussolution
@@ -35,12 +35,12 @@ jobs:
           from django.utils import timezone
           from core.models import WorkerProfile, Shift, TimeEntry
           tz=ZoneInfo('Europe/Berlin')
-          start=datetime(2000,1,1,tzinfo=tz)
-          end=datetime(2026,12,1,tzinfo=tz)
+          start=datetime(2024,9,1,tzinfo=tz)
+          end=datetime(2026,7,1,tzinfo=tz)
           now=min(timezone.now(),end)
           def day(d): return d.astimezone(tz).date().isoformat()
           def summarize(d):
-              return dict(days=len(d),minutes=sum(d.values()),first=min(d,default=None),last=max(d,default=None),years={y:dict(days=sum(k.startswith(y) for k in d),minutes=sum(v for k,v in d.items() if k.startswith(y))) for y in sorted({k[:4] for k in d})})
+              return dict(days=len(d),minutes=sum(d.values()),first=min(d,default=None),last=max(d,default=None),months={y:dict(days=sum(k.startswith(y) for k in d),minutes=sum(v for k,v in d.items() if k.startswith(y))) for y in sorted({k[:7] for k in d})})
           with transaction.atomic():
               with connection.cursor() as cur:
                   cur.execute('SET TRANSACTION READ ONLY')
