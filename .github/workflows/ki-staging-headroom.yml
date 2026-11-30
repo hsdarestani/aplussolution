@@ -1,4 +1,4 @@
-name: Temporarily stop verified staging application services for production headroom
+name: Measure full isolated staging pause for production headroom
 on:
   push:
     branches: [ops/ki-production-release-20261130]
@@ -46,14 +46,14 @@ jobs:
               [[ "$id" =~ ^[0-9a-f]{64}$ ]] || continue
               test "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$id" 2>/dev/null)" = aplus_staging || continue
               docker start "$id" </dev/null >/dev/null || true
-            done < "$marker"
+            done < <(tac "$marker")
           }
           keep=0
           cleanup() {
             if (( keep == 0 )); then restore; rm -f "$marker"; fi
           }
           trap cleanup EXIT
-          for svc in staging_celery staging_celery_beat staging_celery-beat staging_backend staging_frontend; do
+          for svc in staging_celery staging_celery_beat staging_celery-beat staging_backend staging_frontend staging_redis staging_db; do
             ids="$(docker ps -q --no-trunc --filter label=com.docker.compose.project=aplus_staging --filter "label=com.docker.compose.service=$svc" </dev/null)"
             for id in $ids; do
               [[ "$id" =~ ^[0-9a-f]{64}$ ]]
@@ -66,6 +66,7 @@ jobs:
           done
           sleep 3
           echo "AFTER_RAM_MB=$(mem)"
+          echo 'STAGING_MEMORY_CHECK_COMPLETE'
           for svc in backend frontend caddy db redis celery celery-beat; do
             cid="$(docker compose ps -q "$svc" </dev/null)"
             test -n "$cid" && test "$(docker inspect -f '{{.State.Running}}' "$cid")" = true
@@ -88,7 +89,7 @@ jobs:
             [[ "$id" =~ ^[0-9a-f]{64}$ ]] || continue
             test "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$id" 2>/dev/null)" = aplus_staging || continue
             docker start "$id" </dev/null >/dev/null || exit 1
-          done < "$marker"
+          done < <(tac "$marker")
           rm -f "$marker" "$0"
           WATCH
           chmod 700 "$watchdog"
