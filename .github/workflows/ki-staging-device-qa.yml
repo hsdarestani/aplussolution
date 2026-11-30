@@ -1,0 +1,58 @@
+name: Test KI staging in Chromium and the Android emulator
+on:
+  push:
+    branches: [codex/ki-assistant-staging]
+    paths:
+      - '.github/workflows/ki-staging-device-qa.yml'
+      - 'frontend/scripts/ki-staging-device-qa.mjs'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  live-devices:
+    if: github.ref_name == 'codex/ki-assistant-staging'
+    runs-on: ubuntu-latest
+    timeout-minutes: 28
+    env:
+      TARGET: ${{ secrets.STRATO_HOST }}
+      SSH_KEY: ${{ secrets.STRATO_SSH_PRIVATE_KEY }}
+      ANDROID_SOURCE: d86c9a2af7eec7f891e754d2bc001865dd29c27e
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: '22'}
+      - name: Prepare Chromium and device QA fixtures
+        working-directory: frontend
+        run: |
+          set -euo pipefail
+          npm install --no-audit --no-fund --package-lock=false
+          npx playwright install --with-deps chromium
+          umask 077
+          key="$RUNNER_TEMP/ki-stage-device.key"
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$SSH_KEY" > "$key"
+          ssh -i "$key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=12 root@"$TARGET" 'cat /opt/aplussolution-staging/ki-runtime/admin-password' > "$RUNNER_TEMP/ki-device-password"
+          echo "QA_PASSWORD_FILE=$RUNNER_TEMP/ki-device-password" >> "$GITHUB_ENV"
+      - name: Verify the real mobile web UI in Chromium
+        working-directory: frontend
+        run: node scripts/ki-staging-device-qa.mjs
+      - name: Fetch the staging APK
+        run: |
+          curl -fsS --retry 20 --retry-all-errors --retry-delay 12 -o "$RUNNER_TEMP/ki-android.apk" "https://staging.app.aplus-solution.de/qa-builds/$ANDROID_SOURCE/APlusSolution-Staging-Android.apk"
+          unzip -t "$RUNNER_TEMP/ki-android.apk" >/dev/null
+      - name: Enable KVM on the runner
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Install the APK and sign in from the native WebView
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          script: adb install "$RUNNER_TEMP/ki-android.apk" && node frontend/scripts/ki-staging-device-qa.mjs --android
+      - name: Remove the temporary runner credential
+        if: always()
+        run: rm -f "$RUNNER_TEMP/ki-device-password"
