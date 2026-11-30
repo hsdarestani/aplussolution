@@ -3382,7 +3382,8 @@ export default function App() {
       ? [item, ['payroll', 'Arbeitszeit & Lohnkonto'] as [View, string]]
       : [item])
     : baseDesktopItems;
-  const primaryViews: View[] = ['dashboard', 'schedule', 'time', 'assistant'];
+  const primaryViews: View[] = ['dashboard', 'schedule', 'time'];
+  if (assistantEnabled) primaryViews.push('assistant');
   const mobilePrimaryItems = items.filter(([key]) => primaryViews.includes(key));
   const mobileMoreItems = items.filter(([key]) => !primaryViews.includes(key));
   const currentLabel = view === 'profile' ? 'Profil' : view === 'akte' ? 'Digitale Akte' : view === 'payroll' ? 'Arbeitszeit & Lohnkonto' : items.find(([key]) => key === view)?.[1] || 'A+ Solution';
