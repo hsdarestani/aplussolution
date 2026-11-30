@@ -1,0 +1,52 @@
+name: Encrypted read-only shift report
+on:
+  push:
+    branches: [ops/readonly-shift-export-20261130]
+    paths: ['.github/workflows/readonly-shift-export-20261130.yml']
+permissions:
+  contents: read
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      STRATO_HOST: ${{ secrets.STRATO_HOST }}
+      STRATO_SSH_PRIVATE_KEY: ${{ secrets.STRATO_SSH_PRIVATE_KEY }}
+    steps:
+      - name: Read assigned shifts and encrypt report
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          D="$(mktemp -d)"
+          trap 'rm -rf "$D"' EXIT
+          printf '%s\n' "$STRATO_SSH_PRIVATE_KEY" > "$D/key"
+          printf '%s' 'LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUlJQm9qQU5CZ2txaGtpRzl3MEJBUUVGQUFPQ0FZOEFNSUlCaWdLQ0FZRUEzeFpWZmdlL2k1TlFVTnAydEVQMApqMERuUTZPc2xpZXJub0F1MzNIWDJTVWhwdVROb2JCc3FkNjFRZVFwRDREcGxjSjkrRGdjTWhseUVoSEF0VHZmCnRyVHU3VmdTallvVUIrTkxDT0ZRQmxzS2pEZW9HdElzeEE0dERoNWhRL1FmQ2tGajdNS05xRFQ3YjVtWndOTnYKbXMyWWk0VXk1cnRBYnpTMHZkUkxNcE9BSUl1a0FpWGNvejMzWHYxWGMxTzNxdEs2UlJrdHBYd29rU0EwTGUyLwpCZ1hJd3NzWmd6TzJVc0FCN0pGeEFoNElTTHRqU2ZDUjFvcWZPejhEKzVUanJsUSs2NXJTemZTUmxQZ3pYM09NCjd0c01ORWxFejdoV2EyVFdJN0xIZU1ZQWlsU2U2cnFCdE1qdklMQVVCVCtEOFlHZmF3QzRIU3NUR0FtTEdScEsKZzZBNWFocE1qQWoxaUVpek1pckFidVBxYWFLT3QyUUd3OVd0K1l2aXhjWGVsb3FzZXpFQVp0Ykd2MEZjQXV5WQpSLzlSaDNQVHFWWk1VK1ZmTU45UjlnR290bG11dTFFMmFuMFVTUTUxbzVxaHhxZ25TSzVMNzNiY0JScVFqRjFJCjdvMVoyalJwV0hCY3ZKQ3RnSTRQTTJnR0tSSjJwRDJXdXc3c2FNb2pEYXd4QWdNQkFBRT0KLS0tLS1FTkQgUFVCTElDIEtFWS0tLS0tCg==' | base64 -d > "$D/pub.pem"
+          ssh -i "$D/key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=15 root@"$STRATO_HOST" 'bash -s' > "$D/raw" <<'REMOTE'
+          set -euo pipefail
+          cd /opt/aplussolution
+          docker compose exec -T backend python manage.py shell <<'PY'
+          import hashlib, json
+          from datetime import datetime
+          from zoneinfo import ZoneInfo
+          from django.db import connection, transaction
+          from django.db.models import Q
+          from core.models import WorkerProfile, Shift
+          from core.shift_slots import ShiftSlot
+          tz=ZoneInfo('Europe/Berlin')
+          with transaction.atomic():
+              with connection.cursor() as cur:
+                  cur.execute('SET TRANSACTION READ ONLY')
+              ids=[w.pk for w in WorkerProfile.objects.select_related('user') if hashlib.sha256((' '.join(w.user.get_full_name().casefold().split())+':20261130-924f1b71a6').encode()).hexdigest()=='c92547224d1ad7b8ceea0b4c7fad34f39d4c8ab62432cdd5d38b87c84d982d56']
+              qs=Shift.objects.filter(starts_at__gte=datetime(2026,7,1,tzinfo=tz),starts_at__lt=datetime(2026,12,1,tzinfo=tz)).exclude(status__in=['draft','cancelled']).filter(Q(slots__worker_id__in=ids,slots__status='claimed')|Q(worker_id__in=ids,slots__isnull=True)).distinct().select_related('client','position','location').order_by('starts_at','id')
+              rows=[dict(start=s.starts_at.astimezone(tz).isoformat(),end=s.ends_at.astimezone(tz).isoformat(),minutes=int((s.ends_at-s.starts_at).total_seconds()/60),pause=s.break_minutes,position=s.position.name,client=s.client.name,location=s.location.name,groups=s.schedule_groups,status=s.status,event=s.event_number) for s in qs]
+              print('REPORT_JSON='+json.dumps(dict(profiles=len(ids),rows=rows),ensure_ascii=True))
+          PY
+          REMOTE
+          grep '^REPORT_JSON=' "$D/raw" | sed 's/^REPORT_JSON=//' > "$D/report.json"
+          test -s "$D/report.json"
+          openssl rand -hex 32 > "$D/pass"
+          openssl enc -aes-256-cbc -salt -pbkdf2 -iter 200000 -in "$D/report.json" -out "$D/report.enc" -pass file:"$D/pass"
+          openssl pkeyutl -encrypt -pubin -inkey "$D/pub.pem" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -in "$D/pass" -out "$D/pass.enc"
+          echo "KEY_ENC=$(base64 -w0 "$D/pass.enc")"
+          echo "REPORT_ENC=$(base64 -w0 "$D/report.enc")"
