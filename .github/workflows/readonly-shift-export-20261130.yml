@@ -28,19 +28,52 @@ jobs:
           docker compose exec -T backend python manage.py shell <<'PY'
           import hashlib, json
           from datetime import datetime
+          from collections import defaultdict, Counter
           from zoneinfo import ZoneInfo
           from django.db import connection, transaction
           from django.db.models import Q
-          from core.models import WorkerProfile, Shift
-          from core.shift_slots import ShiftSlot
+          from django.utils import timezone
+          from core.models import WorkerProfile, Shift, TimeEntry
           tz=ZoneInfo('Europe/Berlin')
+          start=datetime(2024,10,1,tzinfo=tz)
+          end=datetime(2026,12,1,tzinfo=tz)
+          now=min(timezone.now(),end)
+          def day(d): return d.astimezone(tz).date().isoformat()
+          def summarize(d):
+              return dict(days=len(d),minutes=sum(d.values()),first=min(d,default=None),last=max(d,default=None),years={y:dict(days=sum(k.startswith(y) for k in d),minutes=sum(v for k,v in d.items() if k.startswith(y))) for y in sorted({k[:4] for k in d})})
           with transaction.atomic():
               with connection.cursor() as cur:
                   cur.execute('SET TRANSACTION READ ONLY')
               ids=[w.pk for w in WorkerProfile.objects.select_related('user') if hashlib.sha256((' '.join(w.user.get_full_name().casefold().split())+':20261130-924f1b71a6').encode()).hexdigest()=='c92547224d1ad7b8ceea0b4c7fad34f39d4c8ab62432cdd5d38b87c84d982d56']
-              qs=Shift.objects.filter(starts_at__gte=datetime(2026,7,1,tzinfo=tz),starts_at__lt=datetime(2026,12,1,tzinfo=tz)).exclude(status__in=['draft','cancelled']).filter(Q(slots__worker_id__in=ids,slots__status='claimed')|Q(worker_id__in=ids,slots__isnull=True)).distinct().select_related('client','position','location').order_by('starts_at','id')
-              rows=[dict(start=s.starts_at.astimezone(tz).isoformat(),end=s.ends_at.astimezone(tz).isoformat(),minutes=int((s.ends_at-s.starts_at).total_seconds()/60),pause=s.break_minutes,position=s.position.name,client=s.client.name,location=s.location.name,groups=s.schedule_groups,status=s.status,event=s.event_number) for s in qs]
-              print('REPORT_JSON='+json.dumps(dict(profiles=len(ids),rows=rows),ensure_ascii=True))
+              allq=TimeEntry.objects.filter(worker_id__in=ids).select_related('shift')
+              qs=allq.filter(clock_in__gte=start,clock_in__lt=now).order_by('clock_in','id')
+              actual=defaultdict(int); approved=defaultdict(int); counts=Counter(); apcounts=Counter(); seen=set(); duplicates=0; incomplete=0; invalid=0; earliest=allq.order_by('clock_in').values_list('clock_in',flat=True).first()
+              shift_ids=set(); approved_shift_ids=set()
+              for e in qs:
+                  if not e.clock_out or e.clock_out>now:
+                      incomplete+=1; continue
+                  m=e.worked_minutes
+                  if m<=0 or e.clock_out<=e.clock_in:
+                      invalid+=1; continue
+                  sig=(e.worker_id,e.clock_in,e.clock_out,e.effective_break_minutes)
+                  if sig in seen: duplicates+=1; continue
+                  seen.add(sig)
+                  d=day(e.clock_in)
+                  actual[d]+=m; counts[d]+=1
+                  if e.shift_id: shift_ids.add(e.shift_id)
+                  if e.approved:
+                      approved[d]+=m; apcounts[d]+=1
+                      if e.shift_id: approved_shift_ids.add(e.shift_id)
+              allsh=Shift.objects.filter(Q(slots__worker_id__in=ids,slots__status='claimed')|Q(worker_id__in=ids,slots__isnull=True)).distinct()
+              sq=allsh.filter(starts_at__gte=start,starts_at__lt=now).exclude(status__in=['draft','cancelled']).order_by('starts_at','id')
+              plan=defaultdict(int); completed=defaultdict(int); statuses=Counter()
+              for s in sq:
+                  d=day(s.starts_at); m=max(0,int((s.ends_at-s.starts_at).total_seconds()//60)-s.break_minutes)
+                  if m>0:
+                      plan[d]+=m
+                      if s.status=='completed': completed[d]+=m
+                  statuses[s.status]+=1
+              print('REPORT_JSON='+json.dumps(dict(profiles=len(ids),earliest_actual=day(earliest) if earliest else None,earliest_shift=day(allsh.order_by('starts_at').first().starts_at) if allsh.exists() else None,actual=summarize(actual),approved=summarize(approved),planned=summarize(plan),completed=summarize(completed),unapproved_only_days=len(actual.keys()-approved.keys()),planned_without_actual=summarize({k:v for k,v in plan.items() if k not in actual}),planned_without_approved=summarize({k:v for k,v in plan.items() if k not in approved}),actual_without_planned=len(actual.keys()-plan.keys()),entries=sum(counts.values()),approved_entries=sum(apcounts.values()),duplicates=duplicates,incomplete=incomplete,invalid=invalid,shift_statuses=dict(statuses)),ensure_ascii=True))
           PY
           REMOTE
           grep '^REPORT_JSON=' "$D/raw" | sed 's/^REPORT_JSON=//' > "$D/report.json"
