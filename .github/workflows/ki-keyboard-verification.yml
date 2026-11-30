@@ -1,0 +1,47 @@
+name: Await keyboard regression and staging binaries
+on:
+  push:
+    branches: [codex/ki-keyboard-verification]
+permissions:
+  actions: read
+  contents: read
+  statuses: write
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 22
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SOURCE_SHA: 5daa217f695df6d2f021d1470b52716b59ce86f4
+      BASE_URL: https://staging.app.aplus-solution.de/qa-builds
+    steps:
+      - name: Verify both published files and the keyboard regression
+        run: |
+          set -euo pipefail
+          progress() {
+            gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$SOURCE_SHA" -f state="$1" -f context=ki-staging/keyboard-build -f description="$2" -f target_url="$3" >/dev/null
+          }
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          trap 'progress failure "Staging build or keyboard check failed" "$url"' ERR
+          progress pending "Waiting for iOS, Android and Playwright" "$url"
+          for n in $(seq 1 70); do
+            details="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/appetize-ios-simulator.yml/runs?head_sha=$SOURCE_SHA&event=push")"
+            build="$(jq -r '.workflow_runs[0].id // empty' <<<"$details")"
+            if [[ -n "$build" ]]; then
+              url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$build"
+              progress pending "Waiting for iOS, Android and Playwright" "$url"
+              break
+            fi
+            sleep 10
+          done
+          test -n "$build"
+          gh run watch "$build" --repo "$GITHUB_REPOSITORY" --interval 12 --exit-status
+          release="$BASE_URL/$SOURCE_SHA"
+          curl -fsSL "$release/APlusSolution-Staging-Appetize-iOS.zip" -o ios.zip
+          curl -fsSL "$release/APlusSolution-Staging-Android.apk" -o android.apk
+          unzip -tq ios.zip
+          unzip -tq android.apk
+          unzip -p ios.zip App.app/Info.plist >/dev/null
+          unzip -p android.apk AndroidManifest.xml >/dev/null
+          sha256sum ios.zip android.apk
+          progress success "Both staging archives downloaded and keyboard regression passed" "$url"
