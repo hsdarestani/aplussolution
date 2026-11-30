@@ -21,59 +21,48 @@ jobs:
           D="$(mktemp -d)"
           trap 'rm -rf "$D"' EXIT
           printf '%s\n' "$STRATO_SSH_PRIVATE_KEY" > "$D/key"
-          printf '%s' 'LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUlJQklqQU5CZ2txaGtpRzl3MEJBUUVGQUFPQ0FROEFNSUlCQ2dLQ0FRRUFtTjJseDNhM0lrbVovMEVRWGxDWQp6cFRxcjF4TkpUdFJxTTZ1T2svd3QxbDB5Vmpmb2p1d0dWa3BuMmtSc1FjQys3SUM3dFFxSFRHTlBTVUlkeG52CjlGVFdKN0ZnamU3WUpSZmxzblZHeHRNZytxWEFWNXl0QURrOXQzbzRvVmorWEhSMG4vd0IrYVBTOFZDN08yd3EKZ3d6UFFXcFYyVkFUTk0wYjFkZkFLdExhSG15ZGxaSWNLeUl1NWhIZDQvS2VYL0x3RXF3RUZ4Z04xOWQ3QWZmSwpHc1B1Wm5HVjZvekxtSzh6a3d1T05uaU1tUXNrdStlR0RXZHhHblk0eXVWeDNReFc5UDhQSzZVWUxNUi9Da3QrClEzSk41TnZvdHEvMWJPUE1acngzU3ZhMGNZd0kxR1IwRlkyYTRjM0VzOFRiUGhjM1UvTVJ2TGR2K1hzQ2JEOTgKcVFJREFRQUIKLS0tLS1FTkQgUFVCTElDIEtFWS0tLS0tCg==' | base64 -d > "$D/pub.pem"
+          printf '%s' 'LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUlJQklqQU5CZ2txaGtpRzl3MEJBUUVGQUFPQ0FROEFNSUlCQ2dLQ0FRRUFyNDEwTHpKZVV3cXNHRy9pcCs3RAp1enFtK0M4ZFhOOFdGdmNIbnIrd29DUFJmZWRkS2h2bGZiTXZDRkN4WjJZZlp4R2NXUzBpRjhXY0lJWU5XclBtClNhMFNJNzdrMC9ic3c4MldqT3RMUlh4MTM1ZlJ6dDZJWnJ3RGliMDR6RmxVaDZlS1pEbGU2U25DajNxL3FQdUMKVVV2cWl4UkxJWWwzcjVMVTR0WWdzK3FUUEJiWXFhT1JSbXlGbDc3VURmSGFOU2lDNWEvTUo4WGI1dGliTUp3ZwpGSnJUdkQwMTdIdTlrK2tRaHhVV1NQSENLb3NmNjN4RkVzTXZQUHBSSDVvYmNFc3lNNEQvRWFTTFEvRUdoZGUvCk5SUmJ5b2JVUmVWc0RacXNUUjd2d3dKNGQzN1BNMjFPeUl0K0VkWDEvNVVtWGVWL2hJV0NncVpxL0VCMi8wcUwKTndJREFRQUIKLS0tLS1FTkQgUFVCTElDIEtFWS0tLS0tCg==' | base64 -d > "$D/pub.pem"
           ssh -i "$D/key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=15 root@"$STRATO_HOST" 'bash -s' > "$D/raw" <<'REMOTE'
           set -euo pipefail
           cd /opt/aplussolution
           docker compose exec -T backend python manage.py shell <<'PY'
           import hashlib, json
           from datetime import datetime
-          from collections import defaultdict, Counter
+          from collections import defaultdict
           from zoneinfo import ZoneInfo
           from django.db import connection, transaction
-          from django.db.models import Q
           from django.utils import timezone
-          from core.models import WorkerProfile, Shift, TimeEntry
+          from core.models import WorkerProfile, TimeEntry, WorkingTimeAccountRecord
           tz=ZoneInfo('Europe/Berlin')
-          start=datetime(2024,9,1,tzinfo=tz)
-          end=datetime(2026,7,1,tzinfo=tz)
-          now=min(timezone.now(),end)
-          def day(d): return d.astimezone(tz).date().isoformat()
-          def summarize(d):
-              return dict(days=len(d),minutes=sum(d.values()),first=min(d,default=None),last=max(d,default=None),months={y:dict(days=sum(k.startswith(y) for k in d),minutes=sum(v for k,v in d.items() if k.startswith(y))) for y in sorted({k[:7] for k in d})})
+          start=datetime(2026,7,1,tzinfo=tz)
+          end=datetime(2026,12,1,tzinfo=tz)
           with transaction.atomic():
               with connection.cursor() as cur:
                   cur.execute('SET TRANSACTION READ ONLY')
               ids=[w.pk for w in WorkerProfile.objects.select_related('user') if hashlib.sha256((' '.join(w.user.get_full_name().casefold().split())+':20261130-924f1b71a6').encode()).hexdigest()=='c92547224d1ad7b8ceea0b4c7fad34f39d4c8ab62432cdd5d38b87c84d982d56']
-              allq=TimeEntry.objects.filter(worker_id__in=ids).select_related('shift')
-              qs=allq.filter(clock_in__gte=start,clock_in__lt=now).order_by('clock_in','id')
-              actual=defaultdict(int); approved=defaultdict(int); counts=Counter(); apcounts=Counter(); seen=set(); duplicates=0; incomplete=0; invalid=0; earliest=allq.order_by('clock_in').values_list('clock_in',flat=True).first()
-              shift_ids=set(); approved_shift_ids=set()
-              for e in qs:
-                  if not e.clock_out or e.clock_out>now:
-                      incomplete+=1; continue
-                  m=e.worked_minutes
-                  if m<=0 or e.clock_out<=e.clock_in:
-                      invalid+=1; continue
-                  sig=(e.worker_id,e.clock_in,e.clock_out,e.effective_break_minutes)
-                  if sig in seen: duplicates+=1; continue
-                  seen.add(sig)
-                  d=day(e.clock_in)
-                  actual[d]+=m; counts[d]+=1
-                  if e.shift_id: shift_ids.add(e.shift_id)
-                  if e.approved:
-                      approved[d]+=m; apcounts[d]+=1
-                      if e.shift_id: approved_shift_ids.add(e.shift_id)
-              allsh=Shift.objects.filter(Q(slots__worker_id__in=ids,slots__status='claimed')|Q(worker_id__in=ids,slots__isnull=True)).distinct()
-              sq=allsh.filter(starts_at__gte=start,starts_at__lt=now).exclude(status__in=['draft','cancelled']).order_by('starts_at','id')
-              plan=defaultdict(int); completed=defaultdict(int); statuses=Counter()
-              for s in sq:
-                  d=day(s.starts_at); m=max(0,int((s.ends_at-s.starts_at).total_seconds()//60)-s.break_minutes)
-                  if m>0:
-                      plan[d]+=m
-                      if s.status=='completed': completed[d]+=m
-                  statuses[s.status]+=1
-              print('REPORT_JSON='+json.dumps(dict(profiles=len(ids),earliest_actual=day(earliest) if earliest else None,earliest_shift=day(allsh.order_by('starts_at').first().starts_at) if allsh.exists() else None,actual=summarize(actual),approved=summarize(approved),planned=summarize(plan),completed=summarize(completed),unapproved_only_days=len(actual.keys()-approved.keys()),planned_without_actual=summarize({k:v for k,v in plan.items() if k not in actual}),planned_without_approved=summarize({k:v for k,v in plan.items() if k not in approved}),actual_without_planned=len(actual.keys()-plan.keys()),entries=sum(counts.values()),approved_entries=sum(apcounts.values()),duplicates=duplicates,incomplete=incomplete,invalid=invalid,shift_statuses=dict(statuses)),ensure_ascii=True))
+              months={f'2026-{i:02}':dict(gross=0,pause=0,net=0,verified=0,native=0,pending=0,imported=0,closed=0,open=0,today=0,explicit_pause=0,fallback_pause=0) for i in range(7,12)}
+              for e in TimeEntry.objects.filter(worker_id__in=ids,clock_in__gte=start,clock_in__lt=end).select_related('shift'):
+                  m=months[e.clock_in.astimezone(tz).strftime('%Y-%m')]
+                  if not e.clock_out:
+                      m['open']+=1
+                      continue
+                  gross=max(0,int((e.clock_out-e.clock_in).total_seconds()//60))
+                  pause=e.effective_break_minutes
+                  net=e.worked_minutes
+                  m['gross']+=gross
+                  m['pause']+=pause
+                  m['net']+=net
+                  m['closed']+=1
+                  m['explicit_pause' if e.break_minutes is not None else 'fallback_pause']+=pause
+                  if e.approved or e.wiw_time_id is not None: m['verified']+=net
+                  else: m['pending']+=net
+                  if e.wiw_time_id is not None: m['imported']+=net
+                  else: m['native']+=net
+                  if e.clock_in.astimezone(tz).date().isoformat()=='2026-11-30': m['today']+=net
+              accounts=[]
+              for a in WorkingTimeAccountRecord.objects.filter(worker_id__in=ids,year_month__gte=start.date(),year_month__lt=end.date()).order_by('year_month'):
+                  accounts.append(dict(month=a.year_month.isoformat()[:7],ist=str(a.ist_hours),soll=str(a.soll_hours),raw_net=sum(int(x.get('worked_minutes') or 0) for x in (a.raw_entries or []) if isinstance(x,dict)),raw_pause=sum(int(x.get('break_minutes') or 0) for x in (a.raw_entries or []) if isinstance(x,dict))))
+              print('REPORT_JSON='+json.dumps(dict(profiles=len(ids),as_of=timezone.now().isoformat(),months=months,accounts=accounts)))
           PY
           REMOTE
           grep '^REPORT_JSON=' "$D/raw" | sed 's/^REPORT_JSON=//' > "$D/report.json"
