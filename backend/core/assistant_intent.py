@@ -7,6 +7,7 @@ from django.conf import settings
 from rest_framework import serializers
 
 from . import assistant_reporting as reports
+from .assistant_calendar import recognized_range
 
 
 TOOLS = {
@@ -78,9 +79,16 @@ def tool_spec(name, description):
             'parameters': {'type': 'object', 'properties': props, 'required': list(props), 'additionalProperties': False}}}
 
 
-def validate(name, args, today):
+def validate(name, args, today, question=''):
     if name not in TOOLS or not isinstance(args, dict) or set(args) != {'language', *FIELDS_BY_TOOL[name]}:
         raise IntentError
+    if 'start' in args and 'end' in args:
+        try:
+            dates = recognized_range(question, today)
+        except (ValueError, OverflowError):
+            return {'tool': 'clarify', 'language': args['language']} if args['language'] in ('de', 'en', 'fa') else {'tool': 'clarify', 'language': 'de'}
+        if dates:
+            args = {**args, 'start': dates[0].isoformat(), 'end': dates[1].isoformat()}
     serializer = Intent(data=args)
     if not serializer.is_valid():
         raise IntentError
@@ -150,6 +158,6 @@ Do not answer in prose. Use empty strings, empty arrays or nulls as specified fo
         if len(calls) != 1:
             raise IntentError
         function = calls[0]['function']
-        return validate(function['name'], json.loads(function['arguments']), today), tokens
+        return validate(function['name'], json.loads(function['arguments']), today, question), tokens
     except (requests.RequestException, ValueError, KeyError, IndexError, TypeError) as exc:
         raise IntentError from exc
