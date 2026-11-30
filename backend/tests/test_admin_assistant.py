@@ -363,3 +363,19 @@ def test_concurrent_postgres_reports(capsys):
         durations = list(executor.map(run, range(8)))
     with capsys.disabled():
         print(f'PostgreSQL fixture, 1,000 rows × 8 reports, concurrency 4: {durations} ms')
+
+
+@pytest.mark.parametrize(('question', 'start', 'end'), [
+    ('How many shifts since July, excluding SK?', '2026-07-01', '2026-11-30'),
+    ('Schichten seit Juli 2025', '2025-07-01', '2026-11-30'),
+    ('Vom 01.01.2026 bis zum 30.06.2026', '2026-01-01', '2026-06-30'),
+    ('فقط از ژانویه تا ژوئن ۲۰۲۶', '2026-01-01', '2026-06-30'),
+    ('Schichten letzten Monat', '2026-10-01', '2026-10-31'),
+    ('شنبه آینده کدام کارکنان شیفت ندارند؟', '2026-12-05', '2026-12-05'),
+    ('Wer hat nächsten Samstag keine Schicht?', '2026-12-05', '2026-12-05'),
+    ('Offene Schichten nächste Woche', '2026-12-07', '2026-12-13'),
+])
+def test_report_period_overrides_provider_guesses(question, start, end):
+    plan = intent.validate('employee_work', call_arguments(start='2023-07-01', end='2023-07-01'),
+                           date(2026, 11, 30), question)
+    assert (plan['start'], plan['end']) == (start, end)
