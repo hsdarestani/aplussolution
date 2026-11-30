@@ -1,0 +1,68 @@
+name: Deploy KI-Assistent to isolated staging
+on:
+  push:
+    branches: [codex/ki-assistant-staging]
+    paths:
+      - '.github/workflows/ki-assistant-staging.yml'
+      - 'ops/ki-staging/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: write
+concurrency:
+  group: ki-assistant-staging
+  cancel-in-progress: false
+jobs:
+  deploy:
+    if: github.ref_name == 'codex/ki-assistant-staging'
+    runs-on: ubuntu-latest
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build isolated frontend and backend on runner
+        run: |
+          set -euo pipefail
+          docker buildx build --push --platform linux/amd64 --tag "ghcr.io/hsdarestani/aplus-ki-staging-backend:$GITHUB_SHA" backend &
+          backend_build=$!
+          docker buildx build --push --platform linux/amd64 --build-arg VITE_APP_ENV=staging --build-arg VITE_API_URL=https://staging.app.aplus-solution.de/api --tag "ghcr.io/hsdarestani/aplus-ki-staging-frontend:$GITHUB_SHA" frontend &
+          frontend_build=$!
+          wait "$backend_build"
+          wait "$frontend_build"
+      - name: Upgrade synthetic staging services
+        env:
+          TARGET: ${{ secrets.STRATO_HOST }}
+          SSH_KEY: ${{ secrets.STRATO_SSH_PRIVATE_KEY }}
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          STAGING_PROVIDER_KEY: ${{ secrets.STAGING_OPENAI_API_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          test -n "$TARGET" && test -n "$SSH_KEY"
+          key="$RUNNER_TEMP/ki-stage.key"
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$SSH_KEY" > "$key"
+          options=(-i "$key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=12 -o ServerAliveInterval=15 -o ServerAliveCountMax=4)
+          remote="root@$TARGET"
+          folder="/opt/aplussolution-staging/ki-runtime"
+          ssh "${options[@]}" "$remote" "install -d -m 700 '$folder' '$folder/ops' '$folder/registry'"
+          scp -q "${options[@]}" ops/ki-staging/{bootstrap.py,qa_settings.py,credential-recipient.pem} "$remote:$folder/ops/"
+          scp -q "${options[@]}" ops/ki-staging/{deploy.sh,staging.compose.yml} "$remote:$folder/"
+          printf 'KI_BACKEND_IMAGE=ghcr.io/hsdarestani/aplus-ki-staging-backend:%s\nKI_FRONTEND_IMAGE=ghcr.io/hsdarestani/aplus-ki-staging-frontend:%s\n' "$GITHUB_SHA" "$GITHUB_SHA" | ssh "${options[@]}" "$remote" "umask 077; cat > '$folder/image.env'"
+          if test -n "$STAGING_PROVIDER_KEY"; then
+            printf '%s\n' "$STAGING_PROVIDER_KEY" | ssh "${options[@]}" "$remote" "umask 077; cat > '$folder/incoming-provider'"
+          fi
+          printf '%s\n' "$REGISTRY_TOKEN" | ssh "${options[@]}" "$remote" "docker --config '$folder/registry' login ghcr.io -u '$GITHUB_ACTOR' --password-stdin >/dev/null"
+          ssh "${options[@]}" "$remote" "bash '$folder/deploy.sh' '$GITHUB_SHA'"
+      - name: Verify external staging routes
+        run: |
+          set -euo pipefail
+          curl -fsS --retry 4 --retry-all-errors https://staging.app.aplus-solution.de/api/status/ready/ | jq -e '.status == "ok"'
+          curl -fsS https://staging.app.aplus-solution.de/ >/dev/null
+          status="$(curl -sSo /dev/null -w '%{http_code}' https://staging.app.aplus-solution.de/api/assistant/status/)"
+          test "$status" = 401
