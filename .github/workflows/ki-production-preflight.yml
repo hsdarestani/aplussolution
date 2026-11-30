@@ -1,0 +1,44 @@
+name: KI production release preflight (READ ONLY)
+on:
+  push:
+    branches: [ops/ki-production-release-20261130]
+    paths: ['.github/workflows/ki-production-preflight.yml']
+permissions:
+  contents: read
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      PRIMARY_HOST: ${{ secrets.STRATO_HOST }}
+      PRIVATE_KEY: ${{ secrets.STRATO_SSH_PRIVATE_KEY }}
+    steps:
+      - name: Check production readiness without modifying any services
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$PRIMARY_HOST" && test -n "$PRIVATE_KEY"
+          umask 077
+          key="$RUNNER_TEMP/ki-release.key"
+          printf '%s\n' "$PRIVATE_KEY" > "$key"
+          trap 'rm -f "$key"' EXIT
+          ssh -i "$key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=12 root@"$PRIMARY_HOST" 'bash -s' <<'REMOTE'
+          set -euo pipefail
+          cd /opt/aplussolution
+          mem="$(awk '/^MemAvailable:/ {print int($2/1024)}' /proc/meminfo)"
+          disk="$(df -Pm /var/lib/docker | awk 'END {print $4}')"
+          echo "AVAILABLE_RAM_MB=$mem DOCKER_FREE_MB=$disk"
+          for service in backend frontend caddy db redis celery celery-beat; do
+            cid="$(docker compose ps -q "$service")"
+            test -n "$cid" && test "$(docker inspect -f '{{.State.Running}}' "$cid")" = true
+            echo "RUNNING_$service=yes"
+          done
+          curl -fsS --connect-timeout 3 --max-time 12 --resolve app.aplus-solution.de:443:127.0.0.1 https://app.aplus-solution.de/api/status/ready/ >/dev/null
+          echo ORIGIN_READY=yes
+          docker compose exec -T db sh -lc 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc "select not pg_is_in_recovery()"'
+          docker compose exec -T backend python manage.py migrate --check </dev/null
+          docker compose exec -T backend python manage.py showmigrations core </dev/null | tail -n 8
+          docker compose exec -T backend python manage.py shell -c "from django.conf import settings; print('PROVIDER_CONFIGURED='+str(bool(getattr(settings,'OPENAI_API_KEY',None))))" </dev/null
+          if test -e /var/lock/aplus-maintenance-block; then echo MAINTENANCE_BLOCK=yes; else echo MAINTENANCE_BLOCK=no; fi
+          if (( mem >= 1800 && disk >= 6144 )); then echo BLUEGREEN_RESOURCE_GATE=pass; else echo BLUEGREEN_RESOURCE_GATE=blocked; fi
+          REMOTE
