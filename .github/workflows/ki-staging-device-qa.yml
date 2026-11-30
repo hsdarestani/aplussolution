@@ -55,7 +55,7 @@ jobs:
           ram-size: 2048M
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -feature -Vulkan
           disable-animations: true
-          script: adb install "$RUNNER_TEMP/ki-android.apk" && node frontend/scripts/ki-staging-device-qa.mjs --android
+          script: adb install "$RUNNER_TEMP/ki-android.apk" && python frontend/scripts/ki-staging-android-ui.py
       - name: Remove the temporary runner credential
         if: always()
         run: rm -f "$RUNNER_TEMP/ki-device-password"
