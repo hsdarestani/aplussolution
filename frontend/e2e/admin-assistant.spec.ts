@@ -135,3 +135,38 @@ test('worker and disabled management roles have no assistant navigation', async 
   await expect(page.getByRole('navigation', { name: 'Hauptnavigation' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'KI-Assistent', exact: true })).toHaveCount(0);
 });
+
+test('mobile composer stays above the keyboard and restores tabs afterwards', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openApp(page);
+  const nav = page.getByRole('navigation', { name: 'Hauptnavigation' });
+  await nav.getByRole('button', { name: 'KI-Assistent' }).click();
+  const shell = page.locator('.assistant-shell');
+  const field = shell.getByRole('textbox', { name: 'Frage' });
+  const send = shell.getByRole('button', { name: 'Frage senden' });
+  await expect(shell).toHaveAttribute('data-keyboard-open', 'false');
+  await field.fill('Wie viele Stunden?');
+  await page.evaluate(() => {
+    const viewport = window.visualViewport!;
+    Object.defineProperty(viewport, 'height', { configurable: true, value: 470 });
+    viewport.dispatchEvent(new Event('resize'));
+  });
+  await expect(shell).toHaveAttribute('data-keyboard-open', 'true');
+  await expect(nav).toBeHidden();
+  for (const control of [field, send]) {
+    const rect = await control.boundingBox();
+    expect(rect).not.toBeNull();
+    expect(rect!.y + rect!.height).toBeLessThan(470);
+  }
+  await expect(field).toHaveValue('Wie viele Stunden?');
+  await field.blur();
+  await page.evaluate(() => {
+    const viewport = window.visualViewport!;
+    Reflect.deleteProperty(viewport, 'height');
+    viewport.dispatchEvent(new Event('resize'));
+  });
+  await expect(shell).toHaveAttribute('data-keyboard-open', 'false');
+  await expect(nav).toBeVisible();
+  const composer = (await send.boundingBox())!;
+  expect(composer.y + composer.height).toBeLessThan((await nav.boundingBox())!.y);
+});

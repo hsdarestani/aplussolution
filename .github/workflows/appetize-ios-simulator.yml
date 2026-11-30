@@ -148,3 +148,18 @@ jobs:
           TARGET: ${{ secrets.STRATO_HOST }}
           SSH_KEY: ${{ secrets.STRATO_SSH_PRIVATE_KEY }}
         run: bash ops/ki-staging/upload-build.sh APlusSolution-Staging-Android.apk
+
+  assistant-keyboard-qa:
+    if: github.ref_name == 'codex/ki-assistant-staging'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: '22'}
+      - name: Check assistant keyboard layout and navigation
+        working-directory: frontend
+        run: |
+          npm install --no-audit --no-fund --package-lock=false
+          npx playwright install --with-deps chromium
+          npm run test:e2e -- admin-assistant.spec.ts phase8-wiw-mobile.spec.ts:8

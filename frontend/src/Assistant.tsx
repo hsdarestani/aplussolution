@@ -1,5 +1,7 @@
 import React, { FormEvent, useEffect, useRef, useState } from 'react';
 import { IonIcon } from '@ionic/react';
+import { Capacitor, type PluginListenerHandle } from '@capacitor/core';
+import { Keyboard } from '@capacitor/keyboard';
 import { addOutline, copyOutline, listOutline, refreshOutline, sendOutline, sparklesOutline, stopOutline } from 'ionicons/icons';
 import { api, apiBlob, apiResponse } from './api';
 import { openAkte } from './entityNavigation';
@@ -189,7 +191,104 @@ async function readEvents(response: Response, consume: (event: { event: string; 
   }
 }
 
+function useAssistantViewport() {
+  const shell = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    const panel = shell.current;
+    const app = panel?.closest('ion-app');
+    const tabBar = app?.querySelector('.mobile-tabbar');
+    if (!panel || !app || !tabBar) return;
+
+    const mobile = window.matchMedia('(max-width: 900px)');
+    const viewport = window.visualViewport;
+    let keyboardHeight = 0;
+    let closedBottom = 0;
+    let frame = 0;
+    let disposed = false;
+    const nativeListeners: PluginListenerHandle[] = [];
+
+    const update = () => {
+      if (!mobile.matches) {
+        panel.style.removeProperty('--assistant-available-height');
+        delete panel.dataset.keyboardOpen;
+        return;
+      }
+
+      const layoutBottom = Math.min(window.innerHeight, app.getBoundingClientRect().bottom);
+      const visibleBottom = Math.min(layoutBottom, viewport ? viewport.offsetTop + viewport.height : layoutBottom);
+      const focused = panel.contains(document.activeElement) && document.activeElement?.matches('input, textarea');
+      if (!focused && !keyboardHeight) closedBottom = visibleBottom;
+      if (!closedBottom) closedBottom = visibleBottom;
+
+      // iOS can resize the app body, resize the visual viewport, or report the
+      // keyboard before either resize. Use the smallest bottom edge just once.
+      const keyboardOpen = keyboardHeight > 0 || Boolean(focused && closedBottom - visibleBottom > 100);
+      const usableBottom = keyboardHeight > 0
+        ? Math.min(visibleBottom, closedBottom - keyboardHeight)
+        : visibleBottom;
+      const reserved = keyboardOpen ? 8 : tabBar.getBoundingClientRect().height + 8;
+      const available = Math.max(0, Math.floor(usableBottom - panel.getBoundingClientRect().top - reserved));
+      panel.style.setProperty('--assistant-available-height', `${available}px`);
+      panel.dataset.keyboardOpen = String(keyboardOpen);
+    };
+
+    const schedule = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(update);
+    };
+    const resize = new ResizeObserver(schedule);
+    resize.observe(app);
+    resize.observe(tabBar);
+    window.addEventListener('resize', schedule);
+    viewport?.addEventListener('resize', schedule);
+    viewport?.addEventListener('scroll', schedule);
+    panel.addEventListener('focusin', schedule);
+    panel.addEventListener('focusout', schedule);
+
+    if (Capacitor.isNativePlatform()) {
+      const keep = async (listener: Promise<PluginListenerHandle>) => {
+        try {
+          const handle = await listener;
+          if (disposed) await handle.remove();
+          else nativeListeners.push(handle);
+        } catch {
+          // Older hosts can still use the visual viewport and app resize events.
+        }
+      };
+      void keep(Keyboard.addListener('keyboardWillShow', event => {
+        keyboardHeight = event.keyboardHeight;
+        schedule();
+      }));
+      void keep(Keyboard.addListener('keyboardDidShow', event => {
+        keyboardHeight = event.keyboardHeight;
+        schedule();
+      }));
+      void keep(Keyboard.addListener('keyboardDidHide', () => {
+        keyboardHeight = 0;
+        schedule();
+      }));
+    }
+
+    update();
+    return () => {
+      disposed = true;
+      cancelAnimationFrame(frame);
+      resize.disconnect();
+      window.removeEventListener('resize', schedule);
+      viewport?.removeEventListener('resize', schedule);
+      viewport?.removeEventListener('scroll', schedule);
+      panel.removeEventListener('focusin', schedule);
+      panel.removeEventListener('focusout', schedule);
+      for (const listener of nativeListeners) void listener.remove();
+    };
+  }, []);
+
+  return shell;
+}
+
 export default function Assistant() {
+  const shell = useAssistantViewport();
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [current, setCurrent] = useState<Loaded>();
   const [openHistory, setOpenHistory] = useState(false);
@@ -346,7 +445,7 @@ export default function Assistant() {
 
   const disabled = Boolean(phase || loading || offline);
   const lastRunning = current?.turns.find(turn => turn.state === 'running');
-  return <section className="assistant-shell" aria-label="KI-Assistent">
+  return <section ref={shell} className="assistant-shell" aria-label="KI-Assistent">
     <header className="assistant-toolbar">
       <div><IonIcon icon={sparklesOutline} /><strong>{current?.title || 'KI-Assistent'}</strong></div>
       <div className="assistant-actions">
