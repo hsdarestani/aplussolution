@@ -1,0 +1,70 @@
+name: A+ Solution guarded low-memory production release
+on:
+  push:
+    branches: [ops/ki-production-release-20261130]
+    paths: ['.github/workflows/ki-production-cutover.yml']
+permissions:
+  contents: read
+  packages: read
+concurrency:
+  group: aplus-strato-safe-release-anu-20261021
+  cancel-in-progress: false
+jobs:
+  cutover:
+    runs-on: ubuntu-latest
+    timeout-minutes: 24
+    env:
+      RELEASE_SHA: c64c3b9128e682f9490f2623b15d7edd36180f7f
+      BACKEND_IMAGE: ghcr.io/hsdarestani/aplus-bluegreen-backend@sha256:0d428bed6b612608bb4ee91e75b2dc1c64d824c3cdc522acd3156ce2fd435fad
+      FRONTEND_IMAGE: ghcr.io/hsdarestani/aplus-bluegreen-frontend@sha256:642d13cb7b210fd4bdb43130b6e4c426cb67170f730163c032babea68576df1b
+      PRIMARY_HOST: ${{ secrets.STRATO_HOST }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract approved static bundle from the exact image
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          export DOCKER_CONFIG="$RUNNER_TEMP/ki-registry"
+          install -d -m 700 "$DOCKER_CONFIG"
+          printf '%s' "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin >/dev/null
+          docker pull "$FRONTEND_IMAGE"
+          cid="$(docker create "$FRONTEND_IMAGE")"
+          trap 'docker rm "$cid" >/dev/null' EXIT
+          mkdir "$RUNNER_TEMP/web"
+          docker cp "$cid:/usr/share/nginx/html/." "$RUNNER_TEMP/web/"
+          test -s "$RUNNER_TEMP/web/index.html"
+          test -d "$RUNNER_TEMP/web/assets"
+          grep -rlF 'https://app.aplus-solution.de/api' "$RUNNER_TEMP/web/assets" >/dev/null
+          tar -C "$RUNNER_TEMP/web" -czf "$RUNNER_TEMP/web.tar.gz" .
+          sha256sum "$RUNNER_TEMP/web/index.html" | cut -d' ' -f1 > "$RUNNER_TEMP/index.sha256"
+      - name: Pull verified backend and run guarded production cutover
+        env:
+          SSH_KEY: ${{ secrets.STRATO_SSH_PRIVATE_KEY }}
+          TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test -n "$PRIMARY_HOST" && test -n "$SSH_KEY"
+          umask 077
+          key="$RUNNER_TEMP/strato.key"
+          printf '%s\n' "$SSH_KEY" > "$key"
+          trap 'rm -f "$key"' EXIT
+          opts=(-i "$key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$RUNNER_TEMP/ki-known-hosts" -o ConnectTimeout=15 -o ServerAliveInterval=8 -o ServerAliveCountMax=10)
+          dest="root@$PRIMARY_HOST"
+          transfer="/var/tmp/aplus-ki-release-$GITHUB_RUN_ID"
+          ssh "${opts[@]}" "$dest" "install -d -m 700 '$transfer' '$transfer/registry'"
+          printf '%s' "$TOKEN" | ssh "${opts[@]}" "$dest" "DOCKER_CONFIG='$transfer/registry' docker login ghcr.io -u '$GITHUB_ACTOR' --password-stdin" >/dev/null
+          ssh "${opts[@]}" "$dest" "status=0; DOCKER_CONFIG='$transfer/registry' timeout 300 docker pull '$BACKEND_IMAGE' || status=\$?; rm -f '$transfer/registry/config.json'; exit \"\$status\""
+          scp "${opts[@]}" "$RUNNER_TEMP/web.tar.gz" deploy/singlehost/ki-production-release.sh deploy/singlehost/shift-admin-only-release.sh deploy/bluegreen/frontend-hotfix.sh scripts/verify-ki-production.py "$dest:$transfer/"
+          hash="$(cat "$RUNNER_TEMP/index.sha256")"
+          ssh "${opts[@]}" "$dest" "RELEASE_ID='$GITHUB_RUN_ID' RELEASE_SHA='$RELEASE_SHA' INDEX_SHA256='$hash' BACKEND_IMAGE='$BACKEND_IMAGE' TRANSFER='$transfer' bash '$transfer/ki-production-release.sh'"
+      - name: Verify staging health and both public production entry points
+        run: |
+          set -euo pipefail
+          curl -fsS --max-time 12 --retry 3 --retry-all-errors https://staging.app.aplus-solution.de/api/status/ready/ > "$RUNNER_TEMP/ki-staging.json"
+          curl -fsS --max-time 12 --retry 3 --retry-all-errors https://app.aplus-solution.de/api/status/ready/ > "$RUNNER_TEMP/ki-production.json"
+          grep -Eq '"status"[[:space:]]*:[[:space:]]*"ok"' "$RUNNER_TEMP/ki-staging.json"
+          grep -Eq '"status"[[:space:]]*:[[:space:]]*"ok"' "$RUNNER_TEMP/ki-production.json"
+          hash="$(curl -fsS --max-time 15 "https://app.aplus-solution.de/?ki_release=$RELEASE_SHA" | sha256sum | cut -d' ' -f1)"
+          test "$hash" = "$(cat "$RUNNER_TEMP/index.sha256")"
+          echo PUBLIC_PRODUCTION_AND_RESTORED_STAGING_VERIFIED
