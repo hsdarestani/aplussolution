@@ -9,6 +9,8 @@ def get_client_portal_access(user):
         raise PermissionDenied('Diese Funktion ist nur im Kundenportal verfügbar.')
 
     access = ClientPortalAccess.objects.select_related('client', 'location_scope').filter(user=user).first()
+    if access and access.read_only and not access.client.active:
+        raise PermissionDenied('Dem Benutzer ist kein aktiver Kunde zugeordnet.')
     if access and access.client.active:
         company = access.client
     else:
@@ -23,10 +25,7 @@ def get_client_portal_access(user):
 def is_read_only_client(user):
     if not user or not getattr(user, 'is_authenticated', False) or user.role != User.Role.CLIENT:
         return False
-    try:
-        access = ClientPortalAccess.objects.only('read_only').filter(user=user).first()
-    except Exception:
-        return False
+    access = ClientPortalAccess.objects.only('read_only').filter(user=user).first()
     return bool(access and access.read_only)
 
 
@@ -64,4 +63,6 @@ def client_access_payload(user):
         'location_scope_name': location.name if location else None,
         'capabilities': capabilities,
         'position_scope_ids': position_ids,
+        'past_days': access.capabilities.get('past_days') if read_only and isinstance(access.capabilities, dict) else None,
+        'all_locations': bool(read_only and isinstance(access.capabilities, dict) and access.capabilities.get('all_locations') is True),
     }
