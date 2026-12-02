@@ -11,6 +11,7 @@ class ClientPortalRestrictionPermission(IsAuthenticated):
         '/api/portal/client-access',
         '/api/portal/client-dashboard',
         '/api/portal/client-shifts',
+        '/api/shifts',
     }
 
     def has_permission(self, request, view):
