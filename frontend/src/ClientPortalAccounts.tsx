@@ -12,13 +12,14 @@ type Account = {
   first_name: string;
   last_name: string;
   read_only: boolean;
+  history_days?: number | null;
   location_scope_id: string;
   position_ids: string[];
   is_active: boolean;
 };
 const blank = (): Account => ({
   email: '', first_name: '', last_name: '', read_only: true,
-  location_scope_id: '', position_ids: [], is_active: true,
+  location_scope_id: '', position_ids: [], is_active: true, history_days: null,
 });
 
 export default function ClientPortalAccounts({
@@ -182,7 +183,7 @@ export default function ClientPortalAccounts({
             <label>Zugriffsart <select value={form.read_only ? 'schedule' : 'full'} onChange={(e) => setForm({
               ...form, read_only: e.target.value === 'schedule',
               location_scope_id: e.target.value === 'schedule' ? (allowedLocations.length === 1 ? allowedLocations[0].id : '') : '',
-              position_ids: [],
+              position_ids: [], history_days: null,
             })}>
               <option value="schedule">Nur Dienstplan ansehen</option>
               <option value="full">Vollzugriff auf das Kundenportal</option>
@@ -191,9 +192,11 @@ export default function ClientPortalAccounts({
           {form.read_only ? <>
             <label className="client-account-wide">Standort <select value={form.location_scope_id} onChange={(e) => setForm({ ...form, location_scope_id: e.target.value })}>
               <option value="">Standort auswählen</option>
+              <option value="all">Alle Standorte dieses Kunden</option>
               {allowedLocations.map((loc) => <option value={loc.id} key={loc.id}>{loc.name}</option>)}
             </select></label>
-            <div className="client-account-positions"><b>Freigegebene Bereiche</b><small>Ohne Auswahl sind alle Bereiche am gewählten Standort sichtbar.</small>
+            <label className="client-account-wide">Sichtbare Vergangenheit (Tage) <input type="number" min="0" max="3650" step="1" placeholder="Unbegrenzt" value={form.history_days ?? ''} onChange={(e) => setForm({ ...form, history_days: e.target.value === '' ? null : Number(e.target.value) })} /><small>Leer = unbegrenzt. 14 = ab Mitternacht vor 14 Tagen (Europe/Berlin). Zukünftige Schichten bleiben sichtbar.</small></label>
+            <div className="client-account-positions"><b>Freigegebene Bereiche</b><small>Ohne Auswahl sind alle Bereiche im gewählten Standortumfang sichtbar.</small>
               {allowedPositions.map((pos) => <label key={pos.id}><input type="checkbox" checked={form.position_ids.includes(pos.id)} onChange={(e) => togglePosition(pos.id, e.target.checked)} /> {pos.name}</label>)}
             </div>
             <p className="client-account-info">Dieser Zugang kann nur die freigegebenen Schichten lesen. Aufträge, Verträge, Personalverwaltung und andere Bereiche bleiben gesperrt.</p>
