@@ -237,11 +237,7 @@ def client_shifts(request):
     if access and access.read_only:
         qs = _restricted_schedule(qs, access)
     serializer = ShiftApiSerializer(qs, many=True, context={'request': request})
-    data = serializer.data
-    if access and access.read_only and (access.capabilities or {}).get('past_days') is not None:
-        for item in data:
-            item['plans'] = []
-    return Response(data)
+    return Response(serializer.data)
 
 
 @api_view(['GET'])
