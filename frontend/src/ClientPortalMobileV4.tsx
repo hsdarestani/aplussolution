@@ -29,6 +29,8 @@ type ClientAccess = {
   read_only: boolean;
   location_scope_id?: string | null;
   location_scope_name?: string | null;
+  past_days?: number | null;
+  all_locations?: boolean;
   capabilities?: Record<string, boolean>;
 };
 
@@ -94,7 +96,7 @@ function ScreenTitle({ eyebrow, title, text, icon }: { eyebrow: string; title: s
 export function RestrictedClientGate({ access }: { access: ClientAccess }) {
   const locked = ['Personal anfragen', 'Dokumente', 'Bewertungen', 'Mitteilungen', 'Profil ändern'];
   return <div className="client-v2-custom-screen client-v4-screen client-v4-restricted">
-    <ScreenTitle eyebrow="EINGESCHRÄNKTER ZUGANG" title={access.account_name || 'Evangelische Akademie'} text={`Nur Einsätze am Standort ${access.location_scope_name || 'Evangelische Akademie'} sind freigegeben.`} icon={lockClosedOutline} />
+    <ScreenTitle eyebrow="EINGESCHRÄNKTER ZUGANG" title={access.account_name || access.client_name} text={`Nur Einsätze für ${access.location_scope_name || access.client_name} sind freigegeben.`} icon={lockClosedOutline} />
     <div className="client-v4-lock-card">
       <IonIcon icon={calendarOutline} />
       <div><b>Dienstplan ist lesbar</b><small>Schichten können geöffnet und angesehen werden. Änderungen oder andere Aktionen sind deaktiviert.</small></div>
@@ -360,7 +362,7 @@ export function ClientScheduleMobileV4({ access }: { access: ClientAccess }) {
       })}
       <button type="button" onClick={() => setAnchor(dateKey(addDay(weekStart, 7)))}>›</button>
     </div>
-    {access.read_only ? <div className="client-v4-scope-note"><IonIcon icon={lockClosedOutline} /> Nur {access.location_scope_name || 'freigegebener Standort'} · Ansicht</div> : null}
+    {access.read_only ? <div className="client-v4-scope-note"><IonIcon icon={lockClosedOutline} /> Nur {access.location_scope_name || access.client_name} · Ansicht{access.past_days != null ? ` · letzte ${access.past_days} Tage und Zukunft` : ''}</div> : null}
     {message ? <div className="client-v4-message">{message}</div> : null}
     {busy && !rows.length ? <div className="client-v4-loading"><IonSpinner /> Dienstplan wird geladen …</div> : null}
     <div className="client-v4-days">
