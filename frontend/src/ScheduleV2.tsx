@@ -122,6 +122,13 @@ export default function ScheduleV2({user}:{user:User}) {
   const [locationOpen,setLocationOpen]=useState(false), [locationForm,setLocationForm]=useState<any>({geofence_radius_m:250});
   const [timeEditor,setTimeEditor]=useState<any>();
   const [timeBusy,setTimeBusy]=useState(false);
+  const [clientReadOnly,setClientReadOnly]=useState(true);
+  useEffect(()=>{
+    if(user.role!=='client') return;
+    let cancelled=false;
+    void api('portal/client-access/').then((access:any)=>{if(!cancelled) setClientReadOnly(access?.read_only!==false);}).catch(()=>{if(!cancelled) setClientReadOnly(true);});
+    return ()=>{cancelled=true;};
+  },[user.role]);
 
   async function load() {
     const q=search.trim()?`&search=${encodeURIComponent(search.trim())}`:'';
@@ -338,12 +345,12 @@ export default function ScheduleV2({user}:{user:User}) {
     <div className="sv2-event-line sv2-profile-line" data-field="profile"><IonIcon icon={personCircleOutline}/><span className="sv2-field-copy"><small>Profilbild</small>{renderWorkerAvatars(item,compact)}</span></div>
     {renderConfirmationPanel(item,compact)}
     {renderAdminTimeLog(item,compact)}
-    <ShiftPlanAttachments shift={item} compact={compact} canUpload={!compact&&(isManager(user)||clientView)} onChanged={()=>void load()}/>
+    <ShiftPlanAttachments shift={item} compact={compact} canUpload={!compact&&(isManager(user)||(clientView&&!clientReadOnly))} onChanged={()=>void load()}/>
   </div>;
   const renderMini=(item:any,compact=false)=>{const status=statusInfo(item);const canOpen=isManager(user);const mine=workerView&&tab==='mine';return <article style={clientStyle(item)} className={`sv2-event ${compact?'compact':''}`} key={item.id} role={canOpen?'button':undefined} tabIndex={canOpen?0:undefined} onClick={()=>openItem(item)} onKeyDown={event=>{if(canOpen&&(event.key==='Enter'||event.key===' ')){event.preventDefault();openItem(item);}}}><div className="sv2-event-head"><strong>{item.position_name||'Einsatz'}</strong><span>{status.label}</span></div>{renderShiftDetails(item,compact)}{workerView&&<div className="sv2-mini-actions">{!mine&&status.open&&<IonButton size="small" disabled={busy} onClick={event=>{event.stopPropagation();void act(`shifts/${item.id}/claim/`,'Schicht übernommen.');}}><IonIcon slot="start" icon={checkmarkCircleOutline}/>Übernehmen</IonButton>}{mine&&<IonButton size="small" fill="outline" color="medium" disabled={busy} onClick={event=>{event.stopPropagation();setReleaseTarget(item);}}>Freigeben</IonButton>}</div>}</article>;};
 
   return <div className="sv2">
-    <div className="sv2-title"><div><small>{eyebrow}</small><h1>{title}</h1><p>{intro}</p></div>{(isManager(user)||clientView)&&<div className="button-group">{isManager(user)&&<><IonButton data-testid="schedule-create-manual" onClick={create}><IonIcon slot="start" icon={addOutline}/>Manuell</IonButton><IonButton data-testid="schedule-create-ai" fill="outline" onClick={()=>{setParsedOrder(undefined);setOrderText('');setAiOpen(true);}}><IonIcon slot="start" icon={briefcaseOutline}/>AI</IonButton></>}<ShiftPlanBulkUpload onChanged={()=>void load()} label="Pläne"/></div>}</div>
+    <div className="sv2-title"><div><small>{eyebrow}</small><h1>{title}</h1><p>{intro}</p></div>{(isManager(user)||(clientView&&!clientReadOnly))&&<div className="button-group">{isManager(user)&&<><IonButton data-testid="schedule-create-manual" onClick={create}><IonIcon slot="start" icon={addOutline}/>Manuell</IonButton><IonButton data-testid="schedule-create-ai" fill="outline" onClick={()=>{setParsedOrder(undefined);setOrderText('');setAiOpen(true);}}><IonIcon slot="start" icon={briefcaseOutline}/>AI</IonButton></>}<ShiftPlanBulkUpload onChanged={()=>void load()} label="Pläne"/></div>}</div>
     <div className="sv2-search"><IonSearchbar value={search} debounce={350} placeholder={searchPlaceholder} onIonInput={e=>setSearch(String(val(e)))} onIonChange={()=>void load()}/><IonButton fill="outline" onClick={()=>void load()}><IonIcon slot="icon-only" icon={refreshOutline}/></IonButton></div>
     {workerView?<IonSegment scrollable value={tab} onIonChange={e=>setTab(String(val(e)))}><IonSegmentButton value="available"><IonLabel>Verfügbare Schichten</IonLabel></IonSegmentButton><IonSegmentButton value="mine"><IonLabel>Meine Schichten</IonLabel></IonSegmentButton></IonSegment>:isManager(user)?<IonSegment scrollable value={tab} onIonChange={e=>setTab(String(val(e)))}><IonSegmentButton value="open"><IonLabel>Alle Schichten</IonLabel></IonSegmentButton><IonSegmentButton value="filled"><IonLabel>Voll besetzt</IonLabel></IonSegmentButton><IonSegmentButton value="draft"><IonLabel>Entwürfe</IonLabel></IonSegmentButton><IonSegmentButton value="all"><IonLabel>Alle</IonLabel></IonSegmentButton></IonSegment>:null}
 
