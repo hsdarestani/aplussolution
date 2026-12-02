@@ -54,7 +54,11 @@ def test_restricted_portal_rolling_history_customer_scope_and_no_mutations():
     assert response.status_code == 200, response.data
     assert {row['id'] for row in response.data} == {str(boundary.id), str(future.id)}
     assert all(not row['plans'] for row in response.data)
-    assert restricted.get('/api/shifts/').status_code == 403
+    legacy_list = restricted.get('/api/shifts/?ordering=starts_at')
+    assert legacy_list.status_code == 200, legacy_list.data
+    assert {row['id'] for row in legacy_list.data} == {str(boundary.id), str(future.id)}
+    assert all(not row['plans'] for row in legacy_list.data)
+    assert restricted.get(f'/api/shifts/?client={other.id}').data == []
     assert restricted.get(f'/api/shifts/{old.id}/').status_code == 403
     assert restricted.get(f'/api/shifts/{outside.id}/').status_code == 403
     assert restricted.post('/api/shifts/', {}, format='json').status_code == 403
