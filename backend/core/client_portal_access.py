@@ -1,3 +1,7 @@
+from datetime import datetime, time, timedelta
+from zoneinfo import ZoneInfo
+
+from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied
 
 from .models import User
@@ -9,7 +13,9 @@ def get_client_portal_access(user):
         raise PermissionDenied('Diese Funktion ist nur im Kundenportal verfügbar.')
 
     access = ClientPortalAccess.objects.select_related('client', 'location_scope').filter(user=user).first()
-    if access and access.client.active:
+    if access:
+        if not access.client.active:
+            raise PermissionDenied('Dem Benutzer ist kein aktiver Kunde zugeordnet.')
         company = access.client
     else:
         company = user.client_companies.filter(active=True).order_by('created_at').first()
@@ -23,11 +29,32 @@ def get_client_portal_access(user):
 def is_read_only_client(user):
     if not user or not getattr(user, 'is_authenticated', False) or user.role != User.Role.CLIENT:
         return False
-    try:
-        access = ClientPortalAccess.objects.only('read_only').filter(user=user).first()
-    except Exception:
-        return False
+    access = ClientPortalAccess.objects.only('read_only').filter(user=user).first()
     return bool(access and access.read_only)
+
+
+def restrict_schedule(qs, access):
+    """Apply the same server-side scope to every restricted portal schedule."""
+    if not access or not access.read_only:
+        return qs
+    capabilities = access.capabilities if isinstance(access.capabilities, dict) else {}
+    qs = qs.filter(client_id=access.client_id)
+    if access.location_scope_id:
+        qs = qs.filter(location_id=access.location_scope_id)
+    elif capabilities.get('all_locations') is not True:
+        return qs.none()
+    positions = capabilities.get('position_ids', [])
+    if isinstance(positions, list) and positions:
+        qs = qs.filter(position_id__in=positions)
+    days = capabilities.get('history_days')
+    if days is not None:
+        if type(days) is not int or not 0 <= days <= 3650:
+            return qs.none()
+        berlin = ZoneInfo('Europe/Berlin')
+        first_day = timezone.localdate(timezone=berlin) - timedelta(days=days)
+        cutoff = datetime.combine(first_day, time.min, tzinfo=berlin)
+        qs = qs.filter(starts_at__gte=cutoff)
+    return qs
 
 
 def client_access_payload(user):
@@ -64,4 +91,5 @@ def client_access_payload(user):
         'location_scope_name': location.name if location else None,
         'capabilities': capabilities,
         'position_scope_ids': position_ids,
+        'history_days': (access.capabilities or {}).get('history_days') if access and isinstance(access.capabilities, dict) else None,
     }
