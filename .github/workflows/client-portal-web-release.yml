@@ -20,10 +20,12 @@ jobs:
       PRIMARY_HOST: ${{ secrets.STRATO_HOST }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: Confirm exact approved application source
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = "$RELEASE_SHA"
+          git merge-base --is-ancestor "$RELEASE_SHA" HEAD
           test -z "$(git diff --name-only "$RELEASE_SHA" HEAD -- backend frontend)"
       - name: Extract approved static bundle from the exact image
         env:
