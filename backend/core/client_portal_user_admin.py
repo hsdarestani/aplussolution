@@ -33,29 +33,43 @@ def _payload(user, client):
         'read_only': bool(access.read_only) if access else False,
         'location_scope_id': str(access.location_scope_id) if access and access.location_scope_id else '',
         'location_scope_name': access.location_scope.name if access and access.location_scope_id else '',
+        'past_days': capabilities.get('past_days'),
+        'all_locations': capabilities.get('all_locations') is True,
         'position_ids': [str(item) for item in capabilities.get('position_ids', [])]
         if isinstance(capabilities.get('position_ids', []), list) else [],
     }
 
 
-def _scope(request, client):
+def _scope(request, client, existing=None):
     data = request.data
     read_only = data.get('read_only', True)
     if not isinstance(read_only, bool):
         raise ValueError('Ungültige Zugriffsart.')
     location_id = str(data.get('location_scope_id') or '').strip()
+    previous = existing.capabilities if existing and isinstance(existing.capabilities, dict) else {}
+    past_days = data.get('past_days', previous.get('past_days'))
+    all_locations = data.get('all_locations', previous.get('all_locations', False))
+    if past_days is not None and (type(past_days) is not int or not 0 <= past_days <= 3650):
+        raise ValueError('Vergangenheit muss zwischen 0 und 3650 Tagen liegen.')
+    if type(all_locations) is not bool:
+        raise ValueError('Ungültiger Standortbereich.')
     positions = data.get('position_ids', [])
     if not isinstance(positions, list) or any(not isinstance(i, str) for i in positions):
         raise ValueError('Bitte gültige Bereiche auswählen.')
     position_ids = list(dict.fromkeys(positions))
     if read_only:
         location = Location.objects.filter(pk=location_id, client=client, active=True).first() if location_id else None
-        if not location:
-            raise ValueError('Für einen eingeschränkten Zugang ist ein Standort dieses Kunden erforderlich.')
+        if (all_locations and location_id) or (not all_locations and not location):
+            raise ValueError('Bitte einen gültigen Standort oder ausdrücklich alle Standorte dieses Kunden auswählen.')
         if len(position_ids) > 30 or Position.objects.filter(pk__in=position_ids, active=True).count() != len(position_ids):
             raise ValueError('Mindestens ein ausgewählter Bereich ist ungültig.')
-        return True, location, {'schedule': True, 'position_ids': position_ids}
-    if location_id or position_ids:
+        capabilities = {'schedule': True, 'position_ids': position_ids}
+        if past_days is not None:
+            capabilities['past_days'] = past_days
+        if all_locations:
+            capabilities['all_locations'] = True
+        return True, location, capabilities
+    if location_id or position_ids or past_days is not None or all_locations:
         raise ValueError('Vollzugriff ist nur ohne Standort- und Bereichseinschränkung möglich.')
     return False, None, {}
 
@@ -109,8 +123,12 @@ def client_portal_user_detail(request, pk, user_pk):
     if not user:
         return Response({'detail': 'Kundenzugang nicht gefunden.'}, status=404)
 
+    existing_access = ClientPortalAccess.objects.filter(user=user).first()
+    if existing_access and existing_access.client_id != client.id:
+        return Response({'detail': 'Dieser Zugang ist einem anderen Kunden zugeordnet.'}, status=409)
+
     try:
-        read_only, location, capabilities = _scope(request, client)
+        read_only, location, capabilities = _scope(request, client, existing_access)
         first_name = str(request.data.get('first_name', user.first_name) or '').strip()
         last_name = str(request.data.get('last_name', user.last_name) or '').strip()
         if not first_name or not last_name:
@@ -120,10 +138,6 @@ def client_portal_user_detail(request, pk, user_pk):
             raise ValueError('Ungültiger Kontostatus.')
     except (DjangoValidationError, ValueError) as exc:
         return Response({'detail': str(exc)}, status=400)
-
-    existing_access = ClientPortalAccess.objects.filter(user=user).first()
-    if existing_access and existing_access.client_id != client.id:
-        return Response({'detail': 'Dieser Zugang ist einem anderen Kunden zugeordnet.'}, status=409)
 
     with transaction.atomic():
         user.first_name, user.last_name, user.is_active = first_name, last_name, active
