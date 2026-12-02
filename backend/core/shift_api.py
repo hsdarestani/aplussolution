@@ -142,6 +142,10 @@ class ShiftApiSerializer(serializers.ModelSerializer):
 
     def get_plans(self, obj):
         request = self.context.get('request')
+        if request and getattr(request.user, 'role', None) == User.Role.CLIENT:
+            from .client_portal_access import is_read_only_client
+            if is_read_only_client(request.user):
+                return []
         if request and request.user.is_authenticated and getattr(request.user, 'role', None) == User.Role.WORKER:
             try:
                 worker_id = request.user.worker_profile.id

@@ -9,7 +9,7 @@ from rest_framework.response import Response
 
 from . import views
 from .client_order_planning import plan_client_order
-from .client_portal_access import client_access_payload, get_client_portal_access
+from .client_portal_access import client_access_payload, get_client_portal_access, restrict_schedule
 from .models import (
     ClientCompany,
     ClientOrder,
@@ -182,13 +182,7 @@ def client_dashboard(request):
     now = timezone.now()
     shifts = Shift.objects.filter(client=company, starts_at__gte=now).exclude(status=Shift.Status.CANCELLED)
     if access and access.read_only:
-        if access.location_scope_id:
-            shifts = shifts.filter(location_id=access.location_scope_id)
-            departments = (access.capabilities or {}).get('position_ids', [])
-            if isinstance(departments, list) and departments:
-                shifts = shifts.filter(position_id__in=departments)
-        else:
-            shifts = shifts.none()
+        shifts = restrict_schedule(shifts, access)
         return Response({
             'role': request.user.role,
             'active_orders': 0,
@@ -219,10 +213,7 @@ def client_shifts(request):
     access, company = get_client_portal_access(request.user)
     qs = Shift.objects.filter(client=company).select_related('order', 'client', 'location', 'position').order_by('starts_at')
     if access and access.read_only:
-        qs = qs.filter(location_id=access.location_scope_id) if access.location_scope_id else qs.none()
-        departments = (access.capabilities or {}).get('position_ids', [])
-        if isinstance(departments, list) and departments:
-            qs = qs.filter(position_id__in=departments)
+        qs = restrict_schedule(qs, access)
     serializer = ShiftApiSerializer(qs, many=True, context={'request': request})
     return Response(serializer.data)
 
