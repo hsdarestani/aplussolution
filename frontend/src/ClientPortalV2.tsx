@@ -98,7 +98,7 @@ function ClientHome({ user, access, navigate }: { user: User; access: ClientAcce
   if (access.read_only) return <div className="client-portal-v2-home" data-testid="client-portal-v2-home">
     <section className="client-v2-welcome"><div className="client-v2-welcome-copy"><small>KUNDENPORTAL</small><h1>{greeting}, {firstName}</h1><p>{access.client_name} · eingeschränkter Lesezugang</p></div></section>
     <section className="client-v2-hero">
-      <div><small>NUR ANSICHT</small><h2>{access.location_scope_name || 'Evangelische Akademie'}</h2><p>Dieser Zugang kann ausschließlich die freigegebenen Einsätze dieses Standorts öffnen und ansehen.</p></div>
+      <div><small>NUR ANSICHT</small><h2>{access.location_scope_name || access.client_name}</h2><p>Dieser Zugang kann ausschließlich die freigegebenen Einsätze ansehen.{access.past_days != null ? ` Sichtbar: letzte ${access.past_days} Tage und alle zukünftigen Einsätze.` : ''}</p></div>
       <button type="button" onClick={() => navigate('schedule')}>Kalender öffnen<IonIcon icon={chevronForwardOutline}/></button>
     </section>
     <div className="client-v4-lock-grid">

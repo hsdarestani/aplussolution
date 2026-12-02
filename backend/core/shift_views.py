@@ -105,7 +105,18 @@ class StaffingShiftViewSet(viewsets.ModelViewSet):
             return qs
         if user.role == User.Role.WORKER:
             return qs.filter(Q(slots__worker=user.worker_profile, slots__status='claimed') | Q(status=Shift.Status.PUBLISHED, slots__status='open')).distinct()
+        from .client_portal_access import get_client_portal_access, is_read_only_client
+        if is_read_only_client(user):
+            from .client_portal_views import _restricted_schedule
+            access, company = get_client_portal_access(user)
+            return _restricted_schedule(qs.filter(client=company), access)
         return qs.filter(client__contacts=user).distinct()
+
+    def paginate_queryset(self, queryset):
+        from .client_portal_access import is_read_only_client
+        if is_read_only_client(self.request.user):
+            return None
+        return super().paginate_queryset(queryset)
 
     def get_permissions(self):
         if self.action in {'create', 'update', 'partial_update', 'destroy', 'publish', 'assign'}:

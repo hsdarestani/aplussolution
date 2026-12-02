@@ -13,12 +13,14 @@ type Account = {
   last_name: string;
   read_only: boolean;
   location_scope_id: string;
+  all_locations: boolean;
+  past_days: number | null;
   position_ids: string[];
   is_active: boolean;
 };
 const blank = (): Account => ({
   email: '', first_name: '', last_name: '', read_only: true,
-  location_scope_id: '', position_ids: [], is_active: true,
+  location_scope_id: '', all_locations: false, past_days: null, position_ids: [], is_active: true,
 });
 
 export default function ClientPortalAccounts({
@@ -67,7 +69,7 @@ export default function ClientPortalAccounts({
     setEditing(true);
     setError('');
     setCredentials(null);
-    setForm({ ...account, position_ids: [...(account.position_ids || [])] });
+    setForm({ ...blank(), ...account, position_ids: [...(account.position_ids || [])] });
   }
 
   function togglePosition(id: string, enabled: boolean) {
@@ -86,8 +88,12 @@ export default function ClientPortalAccounts({
       setError('Bitte Vorname, Nachname und E Mail Adresse angeben.');
       return;
     }
-    if (form.read_only && !form.location_scope_id) {
+    if (form.read_only && !form.location_scope_id && !form.all_locations) {
       setError('Bitte einen Standort auswählen.');
+      return;
+    }
+    if (form.read_only && form.past_days !== null && (!Number.isInteger(form.past_days) || form.past_days < 0 || form.past_days > 3650)) {
+      setError('Bitte 0 bis 3650 Tage eingeben oder das Feld leer lassen.');
       return;
     }
     setBusy(true);
@@ -165,7 +171,7 @@ export default function ClientPortalAccounts({
         {!editing ? <>
           <div className="client-account-toolbar"><b>{accounts.length} Kundenzugänge</b><IonButton onClick={newAccount}>Neuen Zugang anlegen</IonButton></div>
           {accounts.map((account) => <div className="client-account-row" key={account.id}>
-            <div><b>{account.first_name} {account.last_name}</b><p>{account.email}</p><small>{account.is_active ? 'Aktiv' : 'Gesperrt'} · {account.read_only ? 'Nur Dienstplan' : 'Vollzugriff'}</small></div>
+            <div><b>{account.first_name} {account.last_name}</b><p>{account.email}</p><small>{account.is_active ? 'Aktiv' : 'Gesperrt'} · {account.read_only ? 'Nur Dienstplan' : 'Vollzugriff'}{account.read_only && account.past_days != null ? ` · ${account.past_days} Tage Vergangenheit` : ''}</small></div>
             <div className="client-account-actions">
               <IonButton size="small" fill="outline" disabled={busy} onClick={() => choose(account)}>Rechte</IonButton>
               <IonButton size="small" fill="clear" disabled={busy} onClick={() => void resetPassword(account)}>Passwort</IonButton>
@@ -182,18 +188,20 @@ export default function ClientPortalAccounts({
             <label>Zugriffsart <select value={form.read_only ? 'schedule' : 'full'} onChange={(e) => setForm({
               ...form, read_only: e.target.value === 'schedule',
               location_scope_id: e.target.value === 'schedule' ? (allowedLocations.length === 1 ? allowedLocations[0].id : '') : '',
-              position_ids: [],
+              position_ids: [], all_locations: false, past_days: null,
             })}>
               <option value="schedule">Nur Dienstplan ansehen</option>
               <option value="full">Vollzugriff auf das Kundenportal</option>
             </select></label>
           </div>
           {form.read_only ? <>
-            <label className="client-account-wide">Standort <select value={form.location_scope_id} onChange={(e) => setForm({ ...form, location_scope_id: e.target.value })}>
+            <label className="client-account-wide">Standort <select value={form.all_locations ? '__all__' : form.location_scope_id} onChange={(e) => setForm({ ...form, all_locations: e.target.value === '__all__', location_scope_id: e.target.value === '__all__' ? '' : e.target.value })}>
               <option value="">Standort auswählen</option>
+              <option value="__all__">Alle Standorte dieses Kunden</option>
               {allowedLocations.map((loc) => <option value={loc.id} key={loc.id}>{loc.name}</option>)}
             </select></label>
-            <div className="client-account-positions"><b>Freigegebene Bereiche</b><small>Ohne Auswahl sind alle Bereiche am gewählten Standort sichtbar.</small>
+            <label className="client-account-wide">Sichtbare Vergangenheit (Tage) <input type="number" min="0" max="3650" step="1" placeholder="Unbegrenzt" value={form.past_days ?? ''} onChange={(e) => setForm({ ...form, past_days: e.target.value === '' ? null : Number(e.target.value) })} /><small>Leer = unbegrenzt. Die Zukunft ist immer sichtbar.</small></label>
+            <div className="client-account-positions"><b>Freigegebene Bereiche</b><small>Ohne Auswahl sind alle Bereiche im gewählten Standortbereich sichtbar.</small>
               {allowedPositions.map((pos) => <label key={pos.id}><input type="checkbox" checked={form.position_ids.includes(pos.id)} onChange={(e) => togglePosition(pos.id, e.target.checked)} /> {pos.name}</label>)}
             </div>
             <p className="client-account-info">Dieser Zugang kann nur die freigegebenen Schichten lesen. Aufträge, Verträge, Personalverwaltung und andere Bereiche bleiben gesperrt.</p>

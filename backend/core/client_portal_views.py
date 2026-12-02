@@ -1,4 +1,6 @@
 from pathlib import Path
+from datetime import datetime, time, timedelta
+from zoneinfo import ZoneInfo
 
 from django.db import transaction
 from django.utils import timezone
@@ -174,6 +176,26 @@ def client_access(request):
     return Response(client_access_payload(request.user))
 
 
+def _restricted_schedule(qs, access):
+    capabilities = access.capabilities if isinstance(access.capabilities, dict) else {}
+    if access.location_scope_id:
+        qs = qs.filter(location_id=access.location_scope_id)
+    elif capabilities.get('all_locations') is not True:
+        return qs.none()
+    departments = capabilities.get('position_ids', [])
+    if isinstance(departments, list) and departments:
+        qs = qs.filter(position_id__in=departments)
+    past_days = capabilities.get('past_days')
+    if past_days is not None:
+        if type(past_days) is not int or not 0 <= past_days <= 3650:
+            return qs.none()
+        berlin = ZoneInfo('Europe/Berlin')
+        cutoff_day = timezone.localdate(timezone=berlin) - timedelta(days=past_days)
+        cutoff = datetime.combine(cutoff_day, time.min, tzinfo=berlin)
+        qs = qs.filter(starts_at__gte=cutoff)
+    return qs
+
+
 @api_view(['GET'])
 def client_dashboard(request):
     if request.user.role != User.Role.CLIENT:
@@ -182,13 +204,7 @@ def client_dashboard(request):
     now = timezone.now()
     shifts = Shift.objects.filter(client=company, starts_at__gte=now).exclude(status=Shift.Status.CANCELLED)
     if access and access.read_only:
-        if access.location_scope_id:
-            shifts = shifts.filter(location_id=access.location_scope_id)
-            departments = (access.capabilities or {}).get('position_ids', [])
-            if isinstance(departments, list) and departments:
-                shifts = shifts.filter(position_id__in=departments)
-        else:
-            shifts = shifts.none()
+        shifts = _restricted_schedule(shifts, access)
         return Response({
             'role': request.user.role,
             'active_orders': 0,
@@ -219,10 +235,7 @@ def client_shifts(request):
     access, company = get_client_portal_access(request.user)
     qs = Shift.objects.filter(client=company).select_related('order', 'client', 'location', 'position').order_by('starts_at')
     if access and access.read_only:
-        qs = qs.filter(location_id=access.location_scope_id) if access.location_scope_id else qs.none()
-        departments = (access.capabilities or {}).get('position_ids', [])
-        if isinstance(departments, list) and departments:
-            qs = qs.filter(position_id__in=departments)
+        qs = _restricted_schedule(qs, access)
     serializer = ShiftApiSerializer(qs, many=True, context={'request': request})
     return Response(serializer.data)
 
