@@ -119,7 +119,7 @@ export default function ScheduleV2({user}:{user:User}) {
   const [view,setView]=useState<ScheduleView>(()=>typeof window!=='undefined'&&window.matchMedia('(max-width: 900px)').matches?'day':'list');
   const [anchor,setAnchor]=useState(berlinDate());
   const [serviceFilter,setServiceFilter]=useState<ServiceFilter>('all');
-  const [clientFilter,setClientFilter]=useState('');
+  const [clientFilter,setClientFilter]=useState<string[]>([]);
   const [aiOpen,setAiOpen]=useState(false), [orderText,setOrderText]=useState(''), [parsedOrder,setParsedOrder]=useState<any>();
   const [locationOpen,setLocationOpen]=useState(false), [locationForm,setLocationForm]=useState<any>({geofence_radius_m:250});
   const [timeEditor,setTimeEditor]=useState<any>();
@@ -168,7 +168,7 @@ export default function ScheduleV2({user}:{user:User}) {
 
   const visible=useMemo(()=>rows.filter((x:any)=>{
     if(!matchesServiceFilter(x,serviceFilter)) return false;
-    if(isManager(user)&&clientFilter&&String(x.client??'')!==clientFilter) return false;
+    if(isManager(user)&&clientFilter.length&&!clientFilter.includes(String(x.client??''))) return false;
     if(user.role==='client') return true;
     if(!isManager(user)||tab==='all') return true;
     if(x.ends_at && new Date(x.ends_at).getTime()<Date.now()) return false;
