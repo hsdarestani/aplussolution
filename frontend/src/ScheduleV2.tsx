@@ -118,6 +118,7 @@ export default function ScheduleV2({user}:{user:User}) {
   const [view,setView]=useState<ScheduleView>(()=>typeof window!=='undefined'&&window.matchMedia('(max-width: 900px)').matches?'day':'list');
   const [anchor,setAnchor]=useState(berlinDate());
   const [serviceFilter,setServiceFilter]=useState<ServiceFilter>('all');
+  const [clientFilter,setClientFilter]=useState('');
   const [aiOpen,setAiOpen]=useState(false), [orderText,setOrderText]=useState(''), [parsedOrder,setParsedOrder]=useState<any>();
   const [locationOpen,setLocationOpen]=useState(false), [locationForm,setLocationForm]=useState<any>({geofence_radius_m:250});
   const [timeEditor,setTimeEditor]=useState<any>();
@@ -166,13 +167,14 @@ export default function ScheduleV2({user}:{user:User}) {
 
   const visible=useMemo(()=>rows.filter((x:any)=>{
     if(!matchesServiceFilter(x,serviceFilter)) return false;
+    if(isManager(user)&&clientFilter&&String(x.client??'')!==clientFilter) return false;
     if(user.role==='client') return true;
     if(!isManager(user)||tab==='all') return true;
     if(x.ends_at && new Date(x.ends_at).getTime()<Date.now()) return false;
     if(tab==='draft') return x.status==='draft';
     if(tab==='filled') return x.status!=='draft'&&Number(x.open_count||0)===0;
     return x.status==='published'&&Number(x.open_count||0)>0;
-  }),[rows,tab,user,serviceFilter]);
+  }),[rows,tab,user,serviceFilter,clientFilter]);
 
   const clientLegend=useMemo(()=>{
     const map=new Map<string,any>();
@@ -364,6 +366,7 @@ export default function ScheduleV2({user}:{user:User}) {
       {([['all','Alle'],['service','Service'],['hotel','Hotel'],['housekeeping','Housekeeping']] as [ServiceFilter,string][]).map(([key,label])=><button type="button" key={key} className={serviceFilter===key?'active':''} aria-pressed={serviceFilter===key} data-testid={`schedule-filter-${key}`} onClick={()=>setServiceFilter(key)}>{label}</button>)}
     </div>
 
+    {isManager(user)&&<label className="sv2-client-filter" style={{display:'flex',alignItems:'center',gap:10,marginTop:10,flexWrap:'wrap'}}><span style={{fontWeight:600}}>Kunde</span><select data-testid="schedule-client-filter" aria-label="Kunden filtern" value={clientFilter} onChange={event=>setClientFilter(event.target.value)} style={{maxWidth:'100%',minWidth:180,padding:'8px 12px',border:'1px solid var(--ion-color-medium,#d9e1ee)',borderRadius:8,background:'var(--ion-background-color,#fff)',color:'var(--ion-text-color,#101828)',font:'inherit'}}><option value="">Alle Kunden</option>{clients.map(item=><option key={item.id} value={String(item.id)}>{item.name}</option>)}</select></label>}
     {clientLegend.length>0&&<div className="sv2-client-legend" data-testid="schedule-client-legend" aria-label="Kundenfarben">
       {clientLegend.map(item=><span key={clientKey(item)} style={clientStyle(item)}><i/>{item.client_name||'Ohne Kunde'}</span>)}
     </div>}
