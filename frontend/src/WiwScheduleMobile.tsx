@@ -36,6 +36,7 @@ import { isHotelClientName, schedulePalette } from './scheduleClientPalette';
 import { extractShiftEventNumber, groupDayScheduleCards, type DayEventGroup } from './scheduleEventGrouping';
 import { formatScheduledHours, sumScheduledCardHours } from './weeklyScheduledHours';
 import { canViewAdminShiftExtraRows } from './adminScheduleVisibility';
+import ScheduleCustomerFilter from './ScheduleCustomerFilter';
 import './wiw-schedule-mobile.css';
 
 type TabKey = 'all' | 'open' | 'filled' | 'draft';
@@ -1477,7 +1478,7 @@ export default function WiwScheduleMobile() {
         <div className="wiw-group-filters" aria-label="Bereiche filtern">
           {SCHEDULE_GROUPS.map((choice) => <button type="button" key={choice.value} className={groupFilter.includes(choice.value) ? 'active' : ''} aria-pressed={groupFilter.includes(choice.value)} onClick={() => toggleGroupFilter(choice.value)}>{choice.label}</button>)}
         </div>
-        <label className="wiw-client-filter"><span>Kunde</span><select data-testid="wiw-client-filter" aria-label="Kunden filtern" value={clientFilter} onChange={(event) => setClientFilter(event.target.value)}><option value="">Alle Kunden</option>{clientChoices.map(choice => <option key={choice.value} value={choice.value}>{choice.label}</option>)}</select></label>
+        <ScheduleCustomerFilter choices={clientChoices} value={clientFilter} onChange={setClientFilter} testId="wiw-client-filter"/>
         <div className="wiw-search-row"><IonIcon icon={filterOutline} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Filtern …" /><button type="button" onClick={() => void load()}>{busy ? '…' : '↻'}</button></div>
       </div>
 
