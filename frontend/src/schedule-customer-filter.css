@@ -43,3 +43,10 @@
  .schedule-customer-option:hover{background:#263846}
  .schedule-customer-header p,.schedule-customer-caption{color:#97a9b8}
 }
+
+.schedule-customer-options .schedule-customer-radio{border-radius:7px}
+.schedule-customer-footer{display:flex;align-items:center;justify-content:space-between;gap:12px;padding-top:12px;border-top:1px solid #dfe5eb;flex-shrink:0}
+.schedule-customer-footer>span{font-size:13px;font-weight:600;color:#687b8b;min-width:0}
+.schedule-customer-apply{min-height:44px;padding:10px 24px;border:0;border-radius:12px;background:#15394e;color:#fff;font:inherit;font-weight:700;cursor:pointer;flex-shrink:0}
+.schedule-customer-apply:focus-visible{outline:2px solid #5b8ca9;outline-offset:2px}
+@media(prefers-color-scheme:dark){.schedule-customer-footer{border-color:#536372}.schedule-customer-footer>span{color:#97a9b8}}
