@@ -246,6 +246,7 @@ type WeekPaneProps = {
   weekStart: string;
   side: 'prev' | 'center' | 'next';
   groupFilter: string[];
+  clientFilter: string;
   query: string;
   tab: TabKey;
   readWeek: (week: string) => any[] | undefined;
@@ -257,7 +258,7 @@ type WeekPaneProps = {
 };
 
 function ScheduleWeekPane({
-  weekStart, side, groupFilter, query, tab, readWeek, fetchWeek, activeDays,
+  weekStart, side, groupFilter, clientFilter, query, tab, readWeek, fetchWeek, activeDays,
   showRecordedTime, recentCopyShiftId, onEdit,
 }: WeekPaneProps) {
   const isCenter = side === 'center';
@@ -278,6 +279,7 @@ function ScheduleWeekPane({
     const q = query.trim().toLocaleLowerCase('de-DE');
     shifts?.forEach((shift: any) => {
       if (shift?.source === 'wiw-live') return;
+      if (clientFilter && String(shift.client ?? '') !== clientFilter) return;
       if (groupFilter.length && !shiftGroups(shift).some((group: string) => groupFilter.includes(group))) return;
       if (!groupFilter.length) return;
       activeSlots(shift).forEach((slot: any, index: number) => {
@@ -298,7 +300,7 @@ function ScheduleWeekPane({
     });
     Object.values(map).forEach((cards) => cards.sort(sortScheduleCards));
     return map;
-  }, [previewDays, shifts, groupFilter, query, tab]);
+  }, [previewDays, shifts, groupFilter, clientFilter, query, tab]);
 
   return <div
     className={`wiw-week-pane wiw-week-pane-${side} ${isCenter ? 'wiw-week-scroll' : 'wiw-week-preview'}`}
@@ -615,6 +617,7 @@ export default function WiwScheduleMobile() {
   const [tab, setTab] = useState<TabKey>('all');
   const [query, setQuery] = useState('');
   const [groupFilter, setGroupFilter] = useState<string[]>(SCHEDULE_GROUPS.map((item) => item.value));
+  const [clientFilter, setClientFilter] = useState('');
   const [busy, setBusy] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveUncertain, setSaveUncertain] = useState(false);
@@ -925,6 +928,7 @@ export default function WiwScheduleMobile() {
   const selectedClientName = clients.find((item: any) => String(item.id) === form.client)?.name || '';
   const liveLocalShiftIds = useMemo(() => new Set(rows.filter((row: any) => row?.source === 'wiw-live' && row?.local_shift_id).map((row: any) => String(row.local_shift_id))), [rows]);
   const visibleCards = useMemo(() => cards.filter((card) => {
+    if (clientFilter && String(card.shift.client ?? '') !== clientFilter) return false;
     const shiftDay = dateKeyFromIso(card.shift.starts_at);
     if (tab === 'open') {
       if (card.shift.source !== 'wiw-live' && liveLocalShiftIds.has(String(card.shift.id))) return false;
@@ -945,7 +949,7 @@ export default function WiwScheduleMobile() {
       if (!haystack.includes(query.trim().toLowerCase())) return false;
     }
     return true;
-  }), [cards, days, groupFilter, liveLocalShiftIds, query, tab]);
+  }), [cards, days, groupFilter, clientFilter, liveLocalShiftIds, query, tab]);
   const visibleDays = useMemo(() => {
     if (tab !== 'open') return days;
     return Array.from(new Set(visibleCards.map((card) => dateKeyFromIso(card.shift.starts_at)))).sort();
@@ -1473,6 +1477,7 @@ export default function WiwScheduleMobile() {
         <div className="wiw-group-filters" aria-label="Bereiche filtern">
           {SCHEDULE_GROUPS.map((choice) => <button type="button" key={choice.value} className={groupFilter.includes(choice.value) ? 'active' : ''} aria-pressed={groupFilter.includes(choice.value)} onClick={() => toggleGroupFilter(choice.value)}>{choice.label}</button>)}
         </div>
+        <label className="wiw-client-filter"><span>Kunde</span><select data-testid="wiw-client-filter" aria-label="Kunden filtern" value={clientFilter} onChange={(event) => setClientFilter(event.target.value)}><option value="">Alle Kunden</option>{clientChoices.map(choice => <option key={choice.value} value={choice.value}>{choice.label}</option>)}</select></label>
         <div className="wiw-search-row"><IonIcon icon={filterOutline} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Filtern …" /><button type="button" onClick={() => void load()}>{busy ? '…' : '↻'}</button></div>
       </div>
 
@@ -1562,6 +1567,7 @@ export default function WiwScheduleMobile() {
               side={offset === 0 ? 'center' : offset < 0 ? 'prev' : 'next'}
               activeDays={byDay}
               groupFilter={groupFilter}
+              clientFilter={clientFilter}
               query={query}
               tab={tab}
               readWeek={readWeek}
