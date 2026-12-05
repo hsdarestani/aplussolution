@@ -107,3 +107,44 @@ test('manager creates workforce demand through Manuell or AI without Auftrag fie
   await expect(page.getByTestId('schedule-ai-intake')).toBeVisible();
   await expect(page.getByText('Personalbedarf mit AI erfassen')).toBeVisible();
 });
+
+
+test('customer filter uses exact identity, combines with area and persists across weeks', async ({ page }) => {
+  await page.clock.setFixedTime(fixedNow);
+  await mockAdmin(page);
+  await page.goto('/?view=schedule');
+  await page.getByTestId('schedule-view-week').click();
+  const week = page.getByTestId('schedule-week-view');
+  const customer = page.getByTestId('schedule-client-filter');
+  await expect(customer.locator('option[value="client-1"]')).toHaveCount(1);
+  await customer.selectOption('client-1');
+  await expect(week).toContainText('QA Servicekraft');
+  await expect(week).not.toContainText('Housekeeping');
+  await page.getByTestId('schedule-filter-housekeeping').click();
+  await expect(week).not.toContainText('QA Servicekraft');
+  await expect(week).not.toContainText('Housekeeping');
+  await page.getByTestId('schedule-filter-all').click();
+  await page.getByRole('button', { name: 'Nächster Zeitraum' }).click();
+  await expect(customer).toHaveValue('client-1');
+  await page.getByRole('button', { name: 'Vorheriger Zeitraum' }).click();
+  await expect(week).toContainText('QA Servicekraft');
+  await expect(week).not.toContainText('Housekeeping');
+  await customer.selectOption('');
+  await expect(week).toContainText('Housekeeping');
+});
+
+test('compact web schedule keeps customer selection across week navigation', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.clock.setFixedTime(fixedNow);
+  await mockAdmin(page);
+  await page.goto('/?view=schedule');
+  const compact = page.getByTestId('wiw-native-schedule');
+  const customer = compact.getByTestId('wiw-client-filter');
+  await expect(customer.locator('option[value="client-2"]')).toHaveCount(1);
+  await customer.selectOption('client-2');
+  await expect(customer).toHaveValue('client-2');
+  await compact.locator('.wiw-week-strip > button').last().click();
+  await expect(customer).toHaveValue('client-2');
+  await customer.selectOption('');
+  await expect(customer).toHaveValue('');
+});
