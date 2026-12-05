@@ -247,7 +247,7 @@ type WeekPaneProps = {
   weekStart: string;
   side: 'prev' | 'center' | 'next';
   groupFilter: string[];
-  clientFilter: string;
+  clientFilter: string[];
   query: string;
   tab: TabKey;
   readWeek: (week: string) => any[] | undefined;
@@ -280,7 +280,7 @@ function ScheduleWeekPane({
     const q = query.trim().toLocaleLowerCase('de-DE');
     shifts?.forEach((shift: any) => {
       if (shift?.source === 'wiw-live') return;
-      if (clientFilter && String(shift.client ?? '') !== clientFilter) return;
+      if (clientFilter.length && !clientFilter.includes(String(shift.client ?? ''))) return;
       if (groupFilter.length && !shiftGroups(shift).some((group: string) => groupFilter.includes(group))) return;
       if (!groupFilter.length) return;
       activeSlots(shift).forEach((slot: any, index: number) => {
@@ -618,7 +618,7 @@ export default function WiwScheduleMobile() {
   const [tab, setTab] = useState<TabKey>('all');
   const [query, setQuery] = useState('');
   const [groupFilter, setGroupFilter] = useState<string[]>(SCHEDULE_GROUPS.map((item) => item.value));
-  const [clientFilter, setClientFilter] = useState('');
+  const [clientFilter, setClientFilter] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveUncertain, setSaveUncertain] = useState(false);
@@ -929,7 +929,7 @@ export default function WiwScheduleMobile() {
   const selectedClientName = clients.find((item: any) => String(item.id) === form.client)?.name || '';
   const liveLocalShiftIds = useMemo(() => new Set(rows.filter((row: any) => row?.source === 'wiw-live' && row?.local_shift_id).map((row: any) => String(row.local_shift_id))), [rows]);
   const visibleCards = useMemo(() => cards.filter((card) => {
-    if (clientFilter && String(card.shift.client ?? '') !== clientFilter) return false;
+    if (clientFilter.length && !clientFilter.includes(String(card.shift.client ?? ''))) return false;
     const shiftDay = dateKeyFromIso(card.shift.starts_at);
     if (tab === 'open') {
       if (card.shift.source !== 'wiw-live' && liveLocalShiftIds.has(String(card.shift.id))) return false;
