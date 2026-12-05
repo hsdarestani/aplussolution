@@ -8,6 +8,7 @@ import { ShiftPlanAttachments, ShiftPlanBulkUpload } from './ShiftPlanAttachment
 import { akteHref, openAkte, AkteKind } from './entityNavigation';
 import { enrichLocationPayload } from './locationPicker';
 import { isHotelClientName, isHotelPositionName, schedulePalette } from './scheduleClientPalette';
+import ScheduleCustomerFilter from './ScheduleCustomerFilter';
 import './schedule-v2.css';
 
 const unpack = (x:any):any[] => x?.results || x || [];
@@ -366,7 +367,7 @@ export default function ScheduleV2({user}:{user:User}) {
       {([['all','Alle'],['service','Service'],['hotel','Hotel'],['housekeeping','Housekeeping']] as [ServiceFilter,string][]).map(([key,label])=><button type="button" key={key} className={serviceFilter===key?'active':''} aria-pressed={serviceFilter===key} data-testid={`schedule-filter-${key}`} onClick={()=>setServiceFilter(key)}>{label}</button>)}
     </div>
 
-    {isManager(user)&&<label className="sv2-client-filter" style={{display:'flex',alignItems:'center',gap:10,marginTop:10,flexWrap:'wrap'}}><span style={{fontWeight:600}}>Kunde</span><select data-testid="schedule-client-filter" aria-label="Kunden filtern" value={clientFilter} onChange={event=>setClientFilter(event.target.value)} style={{maxWidth:'100%',minWidth:180,padding:'8px 12px',border:'1px solid var(--ion-color-medium,#d9e1ee)',borderRadius:8,background:'var(--ion-background-color,#fff)',color:'var(--ion-text-color,#101828)',font:'inherit'}}><option value="">Alle Kunden</option>{clients.map(item=><option key={item.id} value={String(item.id)}>{item.name}</option>)}</select></label>}
+    {isManager(user)&&<ScheduleCustomerFilter choices={clients.map(item=>({value:String(item.id),label:item.name}))} value={clientFilter} onChange={setClientFilter} testId="schedule-client-filter"/>}
     {clientLegend.length>0&&<div className="sv2-client-legend" data-testid="schedule-client-legend" aria-label="Kundenfarben">
       {clientLegend.map(item=><span key={clientKey(item)} style={clientStyle(item)}><i/>{item.client_name||'Ohne Kunde'}</span>)}
     </div>}
