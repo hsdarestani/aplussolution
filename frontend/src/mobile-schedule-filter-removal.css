@@ -1,40 +1,6 @@
 @media (max-width: 900px) {
-  /* Mobile Dienstplan: the text filter is intentionally removed to keep the
-     schedule controls compact. Keep sticky offsets aligned with the remaining
-     toolbar rows (tabs, service filters, customer filter). */
-  .wiw-schedule-mobile .wiw-search-row {
-    display: none !important;
-  }
-
-  .wiw-schedule-mobile .wiw-client-filter {
-    box-sizing: border-box;
-    height: 40px;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 4px 10px;
-    border-top: 1px solid #efefef;
-    font-size: 13px;
-    font-weight: 600;
-    color: var(--ion-text-color, #333);
-  }
-  .wiw-schedule-mobile .wiw-client-filter select {
-    flex: 1;
-    min-width: 0;
-    height: 30px;
-    border: 1px solid var(--ion-color-medium, #d9e1ee);
-    border-radius: 6px;
-    padding: 0 8px;
-    background: var(--ion-background-color, #fff);
-    color: var(--ion-text-color, #333);
-    font: inherit;
-  }
-
-  .wiw-schedule-mobile .wiw-week-strip {
-    top: 121px !important;
-  }
-
-  .wiw-schedule-mobile .wiw-day-section {
-    scroll-margin-top: 178px !important;
-  }
+  /* Keep the compact schedule toolbar and the sticky week strip aligned. */
+  .wiw-schedule-mobile .wiw-search-row { display: none !important; }
+  .wiw-schedule-mobile .wiw-week-strip { top: 127px !important; }
+  .wiw-schedule-mobile .wiw-day-section { scroll-margin-top: 184px !important; }
 }
