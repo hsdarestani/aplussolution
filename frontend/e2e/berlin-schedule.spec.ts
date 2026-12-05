@@ -122,6 +122,7 @@ test('customer filter uses exact identity, combines with area and persists acros
   await picker.getByRole('searchbox', { name: 'Kunden suchen' }).fill('A+');
   await expect(picker.getByTestId('schedule-customer-option-client-2')).toHaveCount(0);
   await picker.getByTestId('schedule-customer-option-client-1').click();
+  await picker.getByRole('button', { name: 'Anwenden' }).click();
   await expect(picker).toBeHidden();
   await expect(week).toContainText('QA Servicekraft');
   await expect(week).not.toContainText('Housekeeping');
@@ -135,7 +136,21 @@ test('customer filter uses exact identity, combines with area and persists acros
   await expect(week).toContainText('QA Servicekraft');
   await expect(week).not.toContainText('Housekeeping');
   await customer.click();
+  await picker.getByRole('searchbox', { name: 'Kunden suchen' }).fill('Grand');
+  await picker.getByTestId('schedule-customer-option-client-2').click();
+  await picker.getByRole('button', { name: 'Anwenden' }).click();
+  await expect(customer).toContainText('2 Kunden ausgewählt');
+  await expect(week).toContainText('QA Servicekraft');
+  await expect(week).toContainText('Housekeeping');
+  await customer.click();
+  await expect(picker.getByTestId('schedule-customer-option-client-1')).toHaveAttribute('aria-pressed', 'true');
+  await expect(picker.getByTestId('schedule-customer-option-client-2')).toHaveAttribute('aria-pressed', 'true');
+  await picker.getByTestId('schedule-customer-option-client-2').click();
+  await picker.getByRole('button', { name: 'Schließen' }).click();
+  await expect(customer).toContainText('2 Kunden ausgewählt');
+  await customer.click();
   await picker.getByTestId('schedule-customer-option-all').click();
+  await picker.getByRole('button', { name: 'Anwenden' }).click();
   await expect(week).toContainText('Housekeeping');
 });
 
@@ -151,11 +166,13 @@ test('compact web schedule keeps customer selection across week navigation', asy
   await expect(picker).toBeVisible();
   await picker.getByRole('searchbox', { name: 'Kunden suchen' }).fill('Grand');
   await picker.getByTestId('schedule-customer-option-client-2').click();
+  await picker.getByRole('button', { name: 'Anwenden' }).click();
   await expect(customer).toContainText('Grand Hotel');
   await compact.locator('.wiw-week-strip > button').last().click();
   await expect(customer).toContainText('Grand Hotel');
   await customer.click();
   await picker.getByTestId('schedule-customer-option-all').click();
+  await picker.getByRole('button', { name: 'Anwenden' }).click();
   await expect(customer).toContainText('Alle Kunden');
   await customer.click();
   await picker.getByRole('button', { name: 'Schließen' }).click();
