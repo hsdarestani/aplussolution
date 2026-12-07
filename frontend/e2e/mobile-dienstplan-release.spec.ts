@@ -326,3 +326,28 @@ test('save errors appear above the native editor rather than under the bottom ba
   await notice.click();
   await expect(notice).toHaveCount(0);
 });
+
+
+for (const colorScheme of ['light', 'dark'] as const) {
+  test(`customer filter follows the app appearance with device ${colorScheme} mode`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme });
+    await mobileAdmin(page);
+    await expect(page.locator('html')).toHaveAttribute('data-aplus-appearance', 'light');
+    const trigger = page.getByTestId('wiw-client-filter');
+    await trigger.click();
+    const dialog = page.getByRole('dialog', { name: 'Kunden filtern' });
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+    await expect(dialog.getByRole('heading', { name: 'Kunden filtern' })).toHaveCSS('color', 'rgb(23, 47, 67)');
+    const customer = dialog.getByTestId('schedule-customer-option-client');
+    await expect(customer).toBeVisible();
+    await expect(customer).toHaveCSS('color', 'rgb(23, 47, 67)');
+    await dialog.getByRole('searchbox', { name: 'Kunden suchen' }).fill('Spenerhaus');
+    await customer.click();
+    await expect(customer).toHaveAttribute('aria-pressed', 'true');
+    await expect(customer).toHaveCSS('background-color', 'rgb(237, 245, 238)');
+    await dialog.getByRole('button', { name: 'Anwenden' }).click();
+    await expect(dialog).not.toBeVisible();
+    await expect(trigger).toContainText('Hotel Spenerhaus');
+  });
+}
