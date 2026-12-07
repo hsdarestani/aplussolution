@@ -8,12 +8,12 @@
 .schedule-customer-chevron{font-size:15px;flex-shrink:0;color:#6b8190}
 .schedule-customer-trigger.is-selected{border-color:#9bb8a4;background:#edf5ee;color:#244b36}
 .schedule-customer-trigger.is-selected .schedule-customer-icon,.schedule-customer-trigger.is-selected .schedule-customer-chevron{color:#3f7352}
-.schedule-customer-dialog{position:fixed;inset:0;margin:auto;padding:0;width:min(440px,calc(100% - 32px));max-width:none;max-height:min(80dvh,620px);border:0;border-radius:20px;overflow:hidden;color:var(--ion-text-color,#172f43);background:var(--ion-background-color,#fff);box-shadow:0 20px 70px rgba(10,30,50,.24)}
+.schedule-customer-dialog{position:fixed;inset:0;margin:auto;padding:0;width:min(440px,calc(100% - 32px));max-width:none;max-height:min(80dvh,620px);border:0;border-radius:20px;overflow:hidden;color:#172f43;background:#fff;color-scheme:light;box-shadow:0 20px 70px rgba(10,30,50,.24)}
 .schedule-customer-dialog::backdrop{background:rgba(13,30,47,.42)}
 .schedule-customer-panel{display:flex;flex-direction:column;max-height:min(80dvh,620px);min-height:0;padding:20px;gap:14px;box-sizing:border-box}
 .schedule-customer-handle{display:none}
 .schedule-customer-header{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
-.schedule-customer-header h2{margin:0;font-size:20px;font-weight:700;line-height:1.3}
+.schedule-customer-header h2{color:#172f43;margin:0;font-size:20px;font-weight:700;line-height:1.3}
 .schedule-customer-header p{margin:4px 0 0;font-size:13px;color:#778594}
 .schedule-customer-close{display:grid;place-items:center;flex-shrink:0;width:36px;height:36px;border:0;border-radius:50%;background:#eef1f4;color:#40576c;font-size:22px;cursor:pointer}
 .schedule-customer-search{display:flex;align-items:center;gap:10px;padding:0 12px;min-height:46px;border:1px solid #dfe5eb;border-radius:12px;background:#f5f7f9;color:#64798b}
@@ -22,6 +22,8 @@
 .schedule-customer-search input{flex:1;min-width:0;min-height:44px;border:0;outline:0;background:transparent;color:#172f43;font:inherit;font-size:16px}
 .schedule-customer-options{min-height:0;overflow:auto;overscroll-behavior:contain;display:flex;flex-direction:column;gap:4px}
 .schedule-customer-option{display:flex;justify-content:space-between;align-items:center;gap:12px;min-height:48px;width:100%;border:0;border-radius:10px;background:transparent;color:inherit;padding:10px 12px;cursor:pointer;text-align:left;font:inherit;font-size:14px}
+.schedule-customer-option:not(.is-selected){color:#172f43}
+.schedule-customer-search input::placeholder{color:#64798b;opacity:1}
 .schedule-customer-option:hover{background:#f0f3f5}
 .schedule-customer-option.is-selected{background:#edf5ee;color:#244b36;font-weight:700}
 .schedule-customer-radio{display:grid;place-items:center;width:22px;height:22px;border:1.5px solid #ced7dd;border-radius:50%;flex-shrink:0;color:white}
@@ -35,18 +37,29 @@
  .schedule-customer-panel{max-height:76dvh;padding:8px 16px calc(16px + env(safe-area-inset-bottom));gap:13px}
  .schedule-customer-handle{display:block;width:34px;height:4px;border-radius:4px;background:#cbd4dc;margin:0 auto 2px;flex-shrink:0}
 }
-@media(prefers-color-scheme:dark){
- .schedule-customer-dialog,.schedule-customer-trigger:not(.is-selected){background:var(--ion-background-color,#172530)}
- .schedule-customer-trigger{border-color:#536372}
- .schedule-customer-search{background:#263846;border-color:#536372}
- .schedule-customer-search input{color:#edf3f7}
- .schedule-customer-option:hover{background:#263846}
- .schedule-customer-header p,.schedule-customer-caption{color:#97a9b8}
-}
 
 .schedule-customer-options .schedule-customer-radio{border-radius:7px}
 .schedule-customer-footer{display:flex;align-items:center;justify-content:space-between;gap:12px;padding-top:12px;border-top:1px solid #dfe5eb;flex-shrink:0}
 .schedule-customer-footer>span{font-size:13px;font-weight:600;color:#687b8b;min-width:0}
 .schedule-customer-apply{min-height:44px;padding:10px 24px;border:0;border-radius:12px;background:#15394e;color:#fff;font:inherit;font-weight:700;cursor:pointer;flex-shrink:0}
 .schedule-customer-apply:focus-visible{outline:2px solid #5b8ca9;outline-offset:2px}
-@media(prefers-color-scheme:dark){.schedule-customer-footer{border-color:#536372}.schedule-customer-footer>span{color:#97a9b8}}
+
+
+/* Follow the application appearance, not the device preference. The app currently
+   forces light; this complete palette is only used if dark is explicitly enabled. */
+html[data-aplus-appearance='dark'] .schedule-customer-filter{color:#edf3f7}
+html[data-aplus-appearance='dark'] .schedule-customer-dialog{color:#edf3f7;background:#172530;color-scheme:dark}
+html[data-aplus-appearance='dark'] .wiw-schedule-mobile .schedule-customer-filter{background:#172530}
+html[data-aplus-appearance='dark'] .schedule-customer-trigger{border-color:#617583;background:#263846;color:#edf3f7}
+html[data-aplus-appearance='dark'] .schedule-customer-header h2,html[data-aplus-appearance='dark'] .schedule-customer-option:not(.is-selected){color:#edf3f7}
+html[data-aplus-appearance='dark'] .schedule-customer-header p,html[data-aplus-appearance='dark'] .schedule-customer-caption,html[data-aplus-appearance='dark'] .schedule-customer-empty,html[data-aplus-appearance='dark'] .schedule-customer-footer>span,html[data-aplus-appearance='dark'] .schedule-customer-icon,html[data-aplus-appearance='dark'] .schedule-customer-chevron{color:#b4c5d1}
+html[data-aplus-appearance='dark'] .schedule-customer-close,html[data-aplus-appearance='dark'] .schedule-customer-search{background:#263846;color:#dce7ee;border-color:#617583}
+html[data-aplus-appearance='dark'] .schedule-customer-search input{color:#edf3f7}
+html[data-aplus-appearance='dark'] .schedule-customer-search input::placeholder{color:#b4c5d1}
+html[data-aplus-appearance='dark'] .schedule-customer-option:hover{background:#263846}
+html[data-aplus-appearance='dark'] .schedule-customer-trigger.is-selected,html[data-aplus-appearance='dark'] .schedule-customer-option.is-selected{background:#29483b;color:#e0f5e6;border-color:#729b82}
+html[data-aplus-appearance='dark'] .schedule-customer-trigger.is-selected .schedule-customer-icon,html[data-aplus-appearance='dark'] .schedule-customer-trigger.is-selected .schedule-customer-chevron{color:#b9e2c7}
+html[data-aplus-appearance='dark'] .schedule-customer-radio{border-color:#9fb3c1}
+html[data-aplus-appearance='dark'] .schedule-customer-option.is-selected .schedule-customer-radio{background:#3f7352;border-color:#83b295}
+html[data-aplus-appearance='dark'] .schedule-customer-footer{border-color:#617583}
+html[data-aplus-appearance='dark'] .schedule-customer-apply{background:#37627b;color:#fff}
