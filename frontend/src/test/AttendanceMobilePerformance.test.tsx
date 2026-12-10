@@ -33,7 +33,9 @@ describe('mobile attendance interaction', () => {
     fireEvent.click(screen.getByRole('button', { name: /Bob December.*Prüfen/ }));
     expect(within(screen.getByTestId('phase8-attendance-approval')).getByText('Bob December')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Zurück' }));
-    fireEvent.click(screen.getByRole('button', { name: /1\. November.*2026/ }));
+    const november = screen.getByRole('button', { name: /1\. November.*2026/ });
+    expect(november).toHaveTextContent('1 Einträge · 1 Mitarbeiter · 2,0 Std.');
+    fireEvent.click(november);
     expect(screen.getByTestId('phase8-period-workers')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Alice November/ }));
     const sheet = screen.getByTestId('phase8-worker-timesheet');
@@ -55,6 +57,7 @@ describe('mobile attendance interaction', () => {
       render(<AttendanceV3 user={{ role: 'admin' } as User} />);
       await act(async () => {});
       expect(screen.getByTestId('phase8-pay-periods')).toBeInTheDocument();
+      expect(mockApi.mock.calls.filter(([path]) => path === 'attendance/history/')).toHaveLength(1);
       expect(interval.mock.calls.some(([, delay]) => delay === 1000)).toBe(false);
       const before = screen.getByRole('button', { name: /1\. November.*2026/ });
       act(() => { vi.advanceTimersByTime(5000); });
