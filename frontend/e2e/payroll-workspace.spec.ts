@@ -87,6 +87,10 @@ test('admin payroll workspace reconciles daily actual time and paid hours withou
     if (path === 'automation/orders/packages/') return json(route, { results: [] });
     if (path === 'working-time/settings/') return json(route, { employees: [] });
     if (path === 'working-time/records/' && request.method() === 'GET') return json(route, { results: [payrollRow] });
+    if (path === 'working-time/pdf/worker-1/') {
+      expect(new URL(request.url()).searchParams.get('year')).toBe('2026');
+      return route.fulfill({ status: 200, contentType: 'application/pdf', headers: { 'Content-Disposition': 'attachment; filename="arbeitszeit-lohnkonto-worker-1.pdf"' }, body: '%PDF-1.4\n%%EOF' });
+    }
     if (path === 'working-time/records/payroll-row-1/details/') return json(route, payrollDetail);
     if (path === 'working-time/records/payroll-row-1/' && request.method() === 'PATCH') {
       const payload = request.postDataJSON();
@@ -102,15 +106,24 @@ test('admin payroll workspace reconciles daily actual time and paid hours withou
     return json(route, []);
   });
 
-  await page.goto('/?view=operations#arbeitszeitkonto');
+  await page.goto('/?view=payroll');
   const workspace = page.getByTestId('payroll-workspace');
   await expect(workspace).toBeVisible();
-  await expect(page.getByText('Anna Becker')).toBeVisible();
-  await expect(page.getByText('900,00 €').first()).toBeVisible();
-  await expect(page.getByText('500,00 €').first()).toBeVisible();
+  await workspace.getByLabel('Arbeitszeitkonto Jahr').selectOption('2026');
+  await workspace.getByLabel('Mitarbeiter auswählen').selectOption('worker-1');
+  const pdfButton = workspace.getByRole('button', { name: '01 PDF Arbeitszeit' });
+  await expect(pdfButton).toBeEnabled();
+  const pdfResponse = page.waitForResponse(response => response.url().includes('/working-time/pdf/worker-1/') && response.ok());
+  const download = page.waitForEvent('download');
+  await pdfButton.click();
+  await pdfResponse;
+  expect((await download).suggestedFilename()).toBe('arbeitszeit-lohnkonto-worker-1.pdf');
+  await expect(workspace.getByRole('button', { name: '04 Word Detailnachweis' })).toBeEnabled();
+  await expect(workspace.getByText(/900,00/).first()).toBeVisible();
+  await expect(workspace.getByText(/500,00/).first()).toBeVisible();
 
-  await workspace.getByRole('button', { name: 'Tagesdetails und Bearbeitung', exact: true }).click();
-  await expect(page.getByText('17,50 €')).toBeVisible();
+  await workspace.getByRole('button', { name: 'Tagesnachweis öffnen', exact: true }).click();
+  await expect(workspace.getByText(/17,50/).first()).toBeVisible();
   await expect(page.getByText('Kunde GmbH')).toBeVisible();
   const dailyTable = workspace.getByRole('table', { name: 'Tagesnachweis Anna Becker 2026-08' });
   await expect(dailyTable.getByText('10,00 Std.')).toBeVisible();
