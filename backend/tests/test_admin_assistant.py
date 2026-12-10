@@ -411,6 +411,8 @@ def test_explicit_schedule_corrects_misclassified_attendance(question, records):
 
 @pytest.mark.parametrize('question', [
     'How many assignments did Samira actually work in November 2026?',
+    'Which assignments did Samira work in November 2026?',
+    'Which assignments was Samira actually working in November 2026?',
     'Erfasste Arbeitszeit für Einsätze November 2026',
     'compare recorded hours with Dienstplan November 2026',
 ])

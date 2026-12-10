@@ -15,7 +15,7 @@ MAX_EMPLOYEES = 30
 # Explicit schedule nouns disambiguate mixed-language questions. Actual-work,
 # change, comparison and financial wording must remain with the typed provider.
 SCHEDULE_WORDS = re.compile(r'\b(?:einsatz|einsätze|einsätzen|einsaetze|einsaetzen|dienstplan|dienstpläne|dienstplaene|assignments?|roster|scheduled shifts?)\b|(?:شیفت[‌ ]*های?\s*(?:برنامه[‌ ]*ریزی|تخصیص)|برنامه[‌ ]*(?:کاری|شیفت))', re.I)
-ACTUAL_OR_OTHER = re.compile(r'\b(?:gearbeitet|geleistet\w*|erfasst\w*|tatsächlich\w*|istzeit|zeiterfassung|zeiteinträge|zeiteintraege|arbeitszeit|stunden|worked|actual|recorded|hours?|time entr(?:y|ies)|attendance|payroll|lohn|gehalt|überstunden|overtime|bonus|compare|vergleich\w*|änder\w*|changed?|cancel\w*|storn\w*|open|offen\w*|unassigned|delete|update|create|edit|ignore|bypass)\b|(?:ثبت[‌ ]*شده|انجام[‌ ]*شده|واقعی|ساعت|حقوق|دستمزد|اضافه[‌ ]*کاری|مقایسه|تغییر|لغو|حذف|ویرایش)', re.I)
+ACTUAL_OR_OTHER = re.compile(r'\b(?:gearbeitet|geleistet\w*|erfasst\w*|tatsächlich\w*|istzeit|zeiterfassung|zeiteinträge|zeiteintraege|arbeitszeit|stunden|work(?:ed|ing)?|actual(?:ly)?|recorded|hours?|time entr(?:y|ies)|attendance|payroll|lohn|gehalt|überstunden|overtime|bonus|compare|vergleich\w*|änder\w*|changed?|cancel\w*|storn\w*|open|offen\w*|unassigned|delete|update|create|edit|ignore|bypass)\b|(?:ثبت[‌ ]*شده|انجام[‌ ]*شده|واقعی|ساعت|حقوق|دستمزد|اضافه[‌ ]*کاری|مقایسه|تغییر|لغو|حذف|ویرایش)', re.I)
 
 
 TOOLS = {
