@@ -663,3 +663,15 @@
     word-break:normal!important;
   }
 }
+
+
+/* Native vertical scrolling should not be delayed by double-tap handling.
+   Keep the hit target on the row, including its non-interactive children. */
+@media (max-width: 900px) {
+  .wiw-pay-periods .wiw-period-row,
+  .wiw-pay-periods .wiw-pending-approvals > button,
+  .wiw-period-workers .wiw-worker-row,
+  .wiw-worker-timesheet .wiw-timesheet-entry {
+    touch-action: manipulation;
+  }
+}
