@@ -26,6 +26,10 @@ MONTH_RANGE = re.compile(rf'\b({MONTH_NAMES})\s+{SEPARATOR}\s+({MONTH_NAMES})\s+
 SINCE_MONTH = re.compile(rf'\b(?:seit|since|از)\s+({MONTH_NAMES})\b(?:\s+(\d{{4}})\b)?')
 DATE_RANGE = re.compile(rf'(?<!\d)({EXPLICIT_DATE})\s*{SEPARATOR}\s*({EXPLICIT_DATE})(?!\d)')
 SINCE_DATE = re.compile(rf'\b(?:seit|since|از)\s+({EXPLICIT_DATE})(?!\d)')
+MONTH_ABBREVIATIONS = dict(zip(('jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'), range(1, 13)))
+MONTH_ABBREVIATIONS.update({'mär': 3, 'mrz': 3, 'okt': 10, 'dez': 12, 'sept': 9})
+SINGLE_MONTHS = {**MONTH_NUMBER, **MONTH_ABBREVIATIONS}
+SINGLE_MONTH = re.compile(r'\b(' + '|'.join(sorted(SINGLE_MONTHS, key=len, reverse=True)) + r')\.?\s+(\d{4})\b')
 
 
 def parse_date(value):
@@ -63,4 +67,11 @@ def recognized_range(question, today):
         if re.search(rf'\b(?:(?:nächsten|kommenden) {de}|next {en}|(?:{names})[ٔ‌ی ]* آینده)\b', text):
             result = today + timedelta(days=(weekday - today.weekday()) % 7 or 7)
             return result, result
+    months = list(SINGLE_MONTH.finditer(text))
+    if len(months) == 1:
+        match = months[0]
+        # Do not override provider interpretation of an explicit comparison or range.
+        if not re.search(r'\b(?:since|seit|from|von|bis|to|through|oder|or|and|und|versus|vs|از|تا|یا)\b|[–—]', text):
+            month, year = SINGLE_MONTHS[match[1]], int(match[2])
+            return date(year, month, 1), date(year, month, calendar.monthrange(year, month)[1])
     return None

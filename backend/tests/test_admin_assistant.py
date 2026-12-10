@@ -379,3 +379,66 @@ def test_report_period_overrides_provider_guesses(question, start, end):
     plan = intent.validate('employee_work', call_arguments(start='2023-07-01', end='2023-07-01'),
                            date(2026, 11, 30), question)
     assert (plan['start'], plan['end']) == (start, end)
+
+
+@pytest.mark.parametrize('question', [
+    'find Einsätze for Samira in Nov. 2026',
+    'Einsaetze für Samira November 2026',
+    'find assignments for Samira in November 2026',
+    'برنامه شیفت Samira نوامبر ۲۰۲۶',
+])
+def test_explicit_schedule_corrects_misclassified_attendance(question, records):
+    employee, _, _, make_shift, lead = records
+    start = local(2026, 11, 7, 22)
+    shift = make_shift(lead, start, start + timedelta(hours=8, minutes=15))
+    slot = shift.slots.get()
+    slot.worker = employee
+    slot.status = ShiftSlot.Status.CLAIMED
+    slot.save()
+    plan = intent.validate('employee_work', call_arguments(start='2026-11-01', end='2026-11-30'),
+                           date(2026, 12, 10), question)
+    assert plan['tool'] == 'schedule'
+    assert 'approval' not in plan
+    assert (plan['start'], plan['end']) == ('2026-11-01', '2026-11-30')
+    plan, error = reports.resolve(plan)
+    assert not error
+    result = reports.result_for(plan)
+    assert result['source'] == 'Shift + ShiftSlot'
+    assert len(result['rows']) == 1
+    assert result['totals'][0]['gross_minutes'] == 495
+    assert reports.result_for(work(employee, start='2026-11-01', end='2026-11-30'))['rows'] == []
+
+
+@pytest.mark.parametrize('question', [
+    'How many assignments did Samira actually work in November 2026?',
+    'Which assignments did Samira work in November 2026?',
+    'Which assignments was Samira actually working in November 2026?',
+    'Erfasste Arbeitszeit für Einsätze November 2026',
+    'compare recorded hours with Dienstplan November 2026',
+])
+def test_actual_work_is_not_relabelled_as_schedule(question):
+    plan = intent.validate('employee_work', call_arguments(start='2026-11-01', end='2026-11-30'),
+                           date(2026, 12, 10), question)
+    assert plan['tool'] == 'employee_work'
+
+
+def test_bulk_24_employee_read_only_report():
+    employees = [worker('Employee', f'Example{i:02}', f'B{i:02}') for i in range(24)]
+    names = [f'Employee Example{i:02}' for i in range(24)]
+    plan = intent.validate('employee_work', call_arguments(employees=names, start='2026-11-01', end='2026-11-30'),
+                           date(2026, 12, 10), 'Check recorded hours for the listed employees')
+    plan, error = reports.resolve(plan)
+    assert not error
+    assert len(plan['worker_ids']) == 24
+    time_row(employees[0], local(2026, 11, 7))
+    result = reports.result_for(plan)
+    assert len(result['totals']) == 24
+    assert sum(row['entries'] for row in result['totals']) == 1
+    assert intent.validate('employee_work', call_arguments(employees=['Name'] * 31),
+                           date(2026, 12, 10))['tool'] == 'clarify'
+
+
+def test_abbreviated_month_range_overrides_provider():
+    plan = intent.validate('employee_work', call_arguments(start='2026-10-01', end='2026-10-31'),
+                           date(2026, 12, 10), 'find Einsätze for Samira in Nov. 2026')
+    assert (plan['start'], plan['end']) == ('2026-11-01', '2026-11-30')

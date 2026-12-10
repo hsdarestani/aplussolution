@@ -411,6 +411,11 @@ def result_for(plan):
         totals = [{'scheduled_slots': len(rows), 'open_slots': sum(row['assignment'] == 'open' for row in rows),
                    'unassigned_slots': sum(row['assignment'] in {'open', 'unassigned'} for row in rows)}]
         source = 'Shift + ShiftSlot'
+        if tool == 'schedule':
+            assigned = [row for row in rows if row['assignment'] == 'claimed']
+            totals[0].update(gross_minutes=sum(row['gross_minutes'] for row in assigned),
+                             break_minutes=sum(row['break_minutes'] for row in assigned),
+                             net_minutes=sum(row['net_minutes'] for row in assigned))
         if tool == 'employees_without_shift':
             assigned = {row['entity'] for row in rows if row['assignment'] == 'claimed'}
             rows = [{'name': worker_name(worker), 'entity': str(worker.pk), 'kind': 'worker'}
