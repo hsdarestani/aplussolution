@@ -20,11 +20,19 @@ import ScheduleDatePicker from './ScheduleDatePicker';
 import './phase8-mobile-attendance-flow.css';
 
 const TZ = 'Europe/Berlin';
-const fmtMonth = (date: Date) => new Intl.DateTimeFormat('de-DE', { month: 'long', timeZone: TZ }).format(date);
-const fmtMonthShort = (date: Date) => new Intl.DateTimeFormat('de-DE', { month: 'short', timeZone: TZ }).format(date).replace('.', '');
-const fmtDate = (value: string) => new Date(value).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric', timeZone: TZ });
-const fmtDay = (value: string) => new Date(value).toLocaleDateString('de-DE', { weekday: 'short', day: '2-digit', month: 'short', timeZone: TZ });
-const fmtTime = (value: string) => new Date(value).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit', timeZone: TZ });
+// Intl constructors are expensive on mobile WebViews. Reuse the same instances.
+const monthFormatter = new Intl.DateTimeFormat('de-DE', { month: 'long', timeZone: TZ });
+const shortMonthFormatter = new Intl.DateTimeFormat('de-DE', { month: 'short', timeZone: TZ });
+const dateFormatter = new Intl.DateTimeFormat('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric', timeZone: TZ });
+const dayFormatter = new Intl.DateTimeFormat('de-DE', { weekday: 'short', day: '2-digit', month: 'short', timeZone: TZ });
+const timeFormatter = new Intl.DateTimeFormat('de-DE', { hour: '2-digit', minute: '2-digit', timeZone: TZ });
+const dayKeyFormatter = new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' });
+const hoursFormatter = new Intl.NumberFormat('de-DE', { minimumFractionDigits: 1, maximumFractionDigits: 2 });
+const fmtMonth = (date: Date) => monthFormatter.format(date);
+const fmtMonthShort = (date: Date) => shortMonthFormatter.format(date).replace('.', '');
+const fmtDate = (value: string) => dateFormatter.format(new Date(value));
+const fmtDay = (value: string) => dayFormatter.format(new Date(value));
+const fmtTime = (value: string) => timeFormatter.format(new Date(value));
 function reportDateLabel(value: string) {
   const [year, month, day] = String(value || '').split('-').map(Number);
   if (!year || !month || !day) return value || '–';
@@ -77,13 +85,33 @@ function defaultInput(period?: { start: Date; end: Date }) {
   return inputDateTime(rounded.toISOString());
 }
 function dayKey(value: string) {
-  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date(value));
+  const parts = dayKeyFormatter.formatToParts(new Date(value));
   const values = Object.fromEntries(parts.filter((part) => part.type !== 'literal').map((part) => [part.type, part.value]));
   return `${values.year}-${values.month}-${values.day}`;
 }
 export function attendanceMonthKey(value?: string) {
   if (!value || Number.isNaN(new Date(value).getTime())) return '';
   return dayKey(value).slice(0, 7);
+}
+type AttendanceMonth = { entries: any[]; minutes: number };
+const EMPTY_ENTRIES: any[] = [];
+// One pass through history, rather than one scan per month on every render.
+export function indexAttendanceHistory(history: any[]) {
+  const months = new Map<string, AttendanceMonth>();
+  let earliest = '';
+  for (const entry of history) {
+    const month = attendanceMonthKey(entry?.clock_in);
+    if (!month) continue;
+    if (!earliest || month < earliest) earliest = month;
+    let bucket = months.get(month);
+    if (!bucket) {
+      bucket = { entries: [], minutes: 0 };
+      months.set(month, bucket);
+    }
+    bucket.entries.push(entry);
+    bucket.minutes += entryMinutes(entry);
+  }
+  return { months, earliest };
 }
 function unpack(payload: any) { return Array.isArray(payload) ? payload : payload?.results || []; }
 
@@ -107,7 +135,7 @@ type EditForm = {
   edit_reason: string;
 };
 
-export default function Phase8MobileAttendance({ data, showWorker = false, isAdmin = false }: { data: any; showWorker?: boolean; isAdmin?: boolean }) {
+function Phase8MobileAttendance({ data, showWorker = false, isAdmin = false }: { data: any; showWorker?: boolean; isAdmin?: boolean }) {
   const [history, setHistory] = useState<any[]>(() => Array.isArray(data.history) ? data.history : []);
   const [workers, setWorkers] = useState<any[]>([]);
   const [selected, setSelected] = useState<string>();
@@ -141,7 +169,7 @@ export default function Phase8MobileAttendance({ data, showWorker = false, isAdm
   }, []);
 
   useEffect(() => {
-    setHistory(Array.isArray(data.history) ? data.history : []);
+    setHistory(Array.isArray(data.history) ? data.history : EMPTY_ENTRIES);
   }, [data.history]);
 
   useEffect(() => {
@@ -179,23 +207,18 @@ export default function Phase8MobileAttendance({ data, showWorker = false, isAdm
   }, [selectedEntry?.id]);
 
   const workerMap = useMemo(() => new Map(workers.map((worker: any) => [String(worker.id), worker])), [workers]);
+  const historyIndex = useMemo(() => indexAttendanceHistory(history), [history]);
   const periods = useMemo(() => {
     const current=firstOfMonth(new Date());
-    const valid=history.map((entry: any) => entry?.clock_in ? new Date(entry.clock_in) : undefined).filter((entry: any) => entry && !Number.isNaN(entry.getTime())) as Date[];
-    const earliest=valid.length ? firstOfMonth(new Date(Math.min(...valid.map((item) => item.getTime())))) : monthStart(-12, current);
+    const earliest=historyIndex.earliest ? new Date(historyIndex.earliest + '-01T12:00:00Z') : monthStart(-12, current);
     const count=Math.max(1, monthDistance(current, earliest) + 1);
     return Array.from({length:count},(_, index) => {
       const start=monthStart(-index, current), end=monthStart(1 - index, current);
       return { key: key(start), start, end, label: label(start, end) };
     });
-  }, [history]);
+  }, [historyIndex]);
   const period = periods.find((item) => item.key === selected);
-  const periodEntries = useMemo(() => {
-    if (!period) return [];
-    return history.filter((entry: any) => {
-      return attendanceMonthKey(entry.clock_in) === period.key;
-    });
-  }, [history, period]);
+  const periodEntries = period ? historyIndex.months.get(period.key)?.entries || EMPTY_ENTRIES : EMPTY_ENTRIES;
   const periodWorkers = useMemo(() => {
     const grouped = new Map<string, { id: string; name: string; entries: any[] }>();
     for (const entry of periodEntries) {
@@ -207,10 +230,10 @@ export default function Phase8MobileAttendance({ data, showWorker = false, isAdm
   }, [periodEntries]);
   const currentWorker = periodWorkers.find((item) => item.id === selectedWorker);
   const workerEntries = useMemo(() => {
-    const source = showWorker ? periodEntries.filter((entry: any) => workerId(entry) === selectedWorker) : periodEntries;
+    const source = showWorker ? currentWorker?.entries || EMPTY_ENTRIES : periodEntries;
     return [...source].sort((a: any, b: any) => new Date(a.clock_in).getTime() - new Date(b.clock_in).getTime());
-  }, [periodEntries, selectedWorker, showWorker]);
-  const workerMinutes = workerEntries.reduce((sum: number, entry: any) => sum + entryMinutes(entry), 0);
+  }, [periodEntries, currentWorker, showWorker]);
+  const workerMinutes = useMemo(() => workerEntries.reduce((sum: number, entry: any) => sum + entryMinutes(entry), 0), [workerEntries]);
   const groupedDays = useMemo(() => {
     const groups = new Map<string, any[]>();
     for (const entry of workerEntries) {
@@ -595,19 +618,20 @@ export default function Phase8MobileAttendance({ data, showWorker = false, isAdm
       </button>)}
     </section>}
     {periods.map((item) => {
-      const entries = history.filter((entry: any) => {
-        return attendanceMonthKey(entry.clock_in) === item.key;
-      });
-      const minutes = entries.reduce((sum: number, entry: any) => sum + entryMinutes(entry), 0);
-      const hasTime = entries.length > 0;
+      const bucket = historyIndex.months.get(item.key);
+      const count = bucket?.entries.length || 0;
+      const minutes = bucket?.minutes || 0;
+      const hasTime = count > 0;
       return <button type="button" className={`wiw-period-row ${hasTime ? 'has-time' : 'is-empty'}`} key={item.key} onClick={() => { setSelected(item.key); setSelectedWorker(undefined); setSelectedEntry(undefined); }}>
         <strong>{item.label}</strong>
-        <small className="wiw-period-meta">{hasTime ? `${entries.length} Einträge · ${(minutes / 60).toLocaleString('de-DE', { minimumFractionDigits: 1, maximumFractionDigits: 2 })} Std.` : 'Keine Arbeitszeit erfasst'}</small>
+        <small className="wiw-period-meta">{hasTime ? `${count} Einträge · ${hoursFormatter.format(minutes / 60)} Std.` : 'Keine Arbeitszeit erfasst'}</small>
         <span className={`wiw-period-circle ${hasTime ? 'has-data' : 'empty'}`} aria-label={hasTime ? 'Zeiten vorhanden' : 'Keine Zeiten vorhanden'}>{hasTime ? '✓' : '–'}</span>
       </button>;
     })}
   </div>;
 }
+
+export default React.memo(Phase8MobileAttendance);
 
 function DetailRow({ icon, label, value }: { icon: string; label: string; value: string }) {
   return <div className="wiw-entry-field">
