@@ -83,7 +83,6 @@ export default function AttendanceV3({ user }: { user: User }) {
   const [absences, setAbsences] = useState<any[]>([]);
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState('');
-  const [now, setNow] = useState(Date.now());
   const [correction, setCorrection] = useState<any>();
   const [absence, setAbsence] = useState<any>();
   const [closeTarget, setCloseTarget] = useState<any>();
@@ -140,10 +139,6 @@ export default function AttendanceV3({ user }: { user: User }) {
     void load();
   }, []);
 
-  useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, []);
 
   async function submitCorrection() {
     if (!correction?.entry?.id) return;
@@ -430,7 +425,7 @@ export default function AttendanceV3({ user }: { user: User }) {
           {data.long_running_entries?.length ? data.long_running_entries.map((entry: any) => (
             <div className="attendance-row" key={entry.id}>
               <div className="attendance-person"><b>{entry.worker_name}</b><small>Start {dateTime(entry.clock_in)}</small></div>
-              <div className="running-time">{durationLabel(entry.clock_in, undefined, now)} Std.</div>
+              <RunningTime start={entry.clock_in} />
               <IonButton size="small" color="danger" disabled={busy} onClick={() => setCloseTarget(entry)}>Timer beenden</IonButton>
             </div>
           )) : <Empty text="Keine auffällig langen Timer." />}
@@ -603,6 +598,16 @@ export default function AttendanceV3({ user }: { user: User }) {
       <IonToast isOpen={!!toast} message={toast} duration={1000} onDidDismiss={() => setToast('')} />
     </>
   );
+}
+
+// Only the visible running timer needs a clock; never tick the attendance tree.
+function RunningTime({ start }: { start: string }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  return <div className="running-time">{durationLabel(start, undefined, now)} Std.</div>;
 }
 
 function Stat({ label, value, suffix, danger, strong }: { label: string; value: any; suffix?: string; danger?: boolean; strong?: boolean }) {
