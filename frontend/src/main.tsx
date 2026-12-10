@@ -42,7 +42,7 @@ import AdminAvailabilityManager from './AdminAvailabilityManager';
 import AdminClientRequestPanel from './AdminClientRequestPanel';
 import CheckoutReviewEnhancer from './CheckoutReviewEnhancer';
 import DesktopAttendanceHistoryEnhancer from './DesktopAttendanceHistoryEnhancer';
-import MobileAttendanceClarityEnhancer from './MobileAttendanceClarityEnhancer';
+import './mobile-attendance-clarity.css';
 import MobileOperationsSectionMenu from './MobileOperationsSectionMenu';
 import NativePushRegistration from './NativePushRegistration';
 import AppLaunchSplash, { isSplashPreviewMode } from './AppLaunchSplash';
@@ -144,7 +144,6 @@ function ResumeAwareEnhancers() {
     <AdminClientRequestPanel />
     <CheckoutReviewEnhancer />
     <DesktopAttendanceHistoryEnhancer />
-    <MobileAttendanceClarityEnhancer />
     <MobileOperationsSectionMenu />
     <NativePushRegistration />
     <SelfProfileAvatarEnhancer />

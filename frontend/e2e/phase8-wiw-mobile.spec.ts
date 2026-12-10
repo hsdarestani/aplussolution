@@ -37,7 +37,9 @@ test('Phase 8 attendance spans the complete imported history without removing cl
   expect(periods).toContain('entry.worked_minutes');
   expect(periods).toContain("hasTime ? '✓' : '–'");
   expect(attendance).toContain("api('attendance/history/')");
-  expect(attendance).toContain('<Phase8MobileAttendance data={data} showWorker={isManager(user)} />');
+  expect(attendance).toContain('<Phase8MobileAttendance data={data} showWorker={isManager(user)} isAdmin=');
+  expect(periods).toContain('indexAttendanceHistory(history)');
+  expect(read('src/main.tsx')).not.toContain('<MobileAttendanceClarityEnhancer />');
 });
 
 test('Phase 8 worker scheduler exposes dedicated shift lists and approved release requests', async()=>{

@@ -186,8 +186,8 @@ function productionUiPolish(): Plugin {
         next = replaceRequired(
           this,
           next,
-          '<div className="running-time">{durationLabel(entry.clock_in, undefined, now)} Std.</div>',
-          '<div className="running-time">{Math.max(1, Math.floor((now - new Date(entry.clock_in).getTime()) / 86400000))} Tag(e) offen</div>',
+          '<div className="running-time">{durationLabel(start, undefined, now)} Std.</div>',
+          '<div className="running-time">{Math.max(1, Math.floor((now - new Date(start).getTime()) / 86400000))} Tag(e) offen</div>',
           'long running attendance age',
         );
         next = replaceRequired(
