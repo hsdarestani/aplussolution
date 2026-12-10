@@ -602,7 +602,7 @@ function Phase8MobileAttendance({ data, showWorker = false, isAdmin = false }: {
   }
 
   return <div className="wiw-pay-periods" data-testid="phase8-pay-periods">
-    <div className="wiw-mobile-screen-title">{showWorker ? 'Team-Zeiterfassung' : 'Meine Arbeitszeiten'}</div>
+    <div className="wiw-mobile-screen-title">Abrechnungszeiträume</div>
     <div className="wiw-attendance-role-note">
       <b>{showWorker ? 'Abrechnungszeiträume' : 'Deine Zeiterfassung'}</b>
       <span>{showWorker ? 'Einträge, Mitarbeiter und Gesamtstunden pro Monat auf einen Blick.' : 'Monate ohne erfasste Arbeitszeit sind deutlich als leer markiert.'}</span>
