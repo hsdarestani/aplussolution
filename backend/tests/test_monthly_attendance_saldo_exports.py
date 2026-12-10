@@ -146,8 +146,17 @@ def test_worker_pdf_word_csv_xlsx_keep_signed_saldo_without_changing_numeric_cel
     queryset = WorkingTimeAccountRecord.objects.filter(pk=record.pk)
     pdf = pdf_text(worker_pdf(worker_user.worker_profile, queryset))
     assert '+1,00' in pdf
-    assert 'Auszahlungs' in pdf
-    assert 'Soll' in pdf
+    assert 'Auszahlung' in pdf
+    assert 'Soll' not in pdf
+    assert 'Overview' in pdf
+    assert 'Bezahlt' in pdf
+    assert 'Überstunden' in pdf
+    assert '08:15' in pdf
+    assert '16:45' in pdf
+    assert '30 Min.' in pdf
+    pages = PdfReader(io.BytesIO(worker_pdf(worker_user.worker_profile, queryset))).pages
+    assert len(pages) == 2
+    assert all(float(page.mediabox.width) > float(page.mediabox.height) for page in pages)
     doc = Document(io.BytesIO(worker_docx(worker_user.worker_profile, queryset)))
     word_cells = '\n'.join(cell.text for table in doc.tables for row in table.rows for cell in row.cells)
     assert '+1,00' in word_cells
@@ -163,3 +172,50 @@ def test_worker_pdf_word_csv_xlsx_keep_signed_saldo_without_changing_numeric_cel
     assert sheet['I2'].number_format == '+0.00;-0.00;+0.00'
     assert sheet['N2'].value == 1
     assert sheet['N2'].number_format == '+0.00;-0.00;+0.00'
+
+
+def test_compact_employee_pdf_has_one_page_per_month_and_no_false_payment_evidence():
+    from core.employee_overview_pdf import render_employee_overview
+
+    months = []
+    for number in range(2, 7):
+        months.append({
+            'period': date(2026, number, 1),
+            'ist': Decimal('30.00'),
+            'paid': Decimal('25.00') if number != 6 else None,
+            'balance': Decimal('5.00'),
+            'salary': number == 6,
+            'payout': Decimal('400.00') if number != 6 else None,
+            'net': Decimal('390.00') if number == 2 else None,
+            'entries': [{
+                'date': f'05.{number:02d}.2026',
+                'client': 'Beispielkunde & Standort',
+                'start': '08:00', 'end': '14:00', 'pause': 0, 'hours': '6:00',
+            }] if number != 6 else [],
+            'review_count': 0,
+        })
+    pdf = render_employee_overview('Testperson', 'Minijob', '2024-10-01', months)
+    pages = PdfReader(io.BytesIO(pdf)).pages
+    assert len(pages) == 6
+    assert all(float(page.mediabox.width) > float(page.mediabox.height) for page in pages)
+    overview = pages[0].extract_text()
+    assert 'Overview' in overview
+    assert '150,00' in overview
+    assert '+25,00' in overview
+    assert '1.600,00 €' in overview
+    assert '4/5 Monate' in overview
+    assert 'Differenz prüfen' in overview
+    assert 'Soll' not in overview
+    for page, month in zip(pages[1:], ('Februar', 'März', 'April', 'Mai', 'Juni')):
+        assert f'{month} 2026' in page.extract_text()
+    assert 'Beispielkunde & Standort' in pages[1].extract_text()
+    assert 'Auszahlung nicht belegt' in pages[-1].extract_text()
+    assert 'Keine einzelnen Arbeitszeiten' in pages[-1].extract_text()
+
+
+def test_compact_employee_pdf_empty_period_is_valid():
+    from core.employee_overview_pdf import render_employee_overview
+
+    pages = PdfReader(io.BytesIO(render_employee_overview('Testperson', '', '', []))).pages
+    assert len(pages) == 1
+    assert 'Keine Monatsdaten' in pages[0].extract_text()
