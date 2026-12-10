@@ -53,7 +53,7 @@ describe('Desktop attendance bulk approval', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Abbrechen' }));
     expect(mockApi.mock.calls.filter(([path]) => path.includes('/approve/'))).toHaveLength(0);
     fireEvent.click(button);
-    fireEvent.click(screen.getByRole('button', { name: 'Freigeben', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: /^Freigeben$/ }));
     await waitFor(() => expect(screen.getByText(/Review required/)).toBeInTheDocument());
     expect(mockApi.mock.calls.filter(([path]) => path.includes('/approve/'))).toEqual([
       ['time-entries/A/approve/', { method: 'POST', body: '{}' }],
