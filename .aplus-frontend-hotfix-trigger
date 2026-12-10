@@ -1,1 +1,2 @@
 2026-11-23: verified Info account direct-assignment row is gated in both source and build patch; admin PLAN day/week gross without Pause. Frontend-only guarded hotfix with npm tests, atomic static release and production origin verification. Backend and database unchanged.
+2026-12-10: Desktop attendance bulk approval; use guarded frontend-only release, tests and origin verification. No backend or database deployment.

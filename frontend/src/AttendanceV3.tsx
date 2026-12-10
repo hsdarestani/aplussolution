@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   IonAlert,
   IonBadge,
@@ -88,6 +88,18 @@ export default function AttendanceV3({ user }: { user: User }) {
   const [absence, setAbsence] = useState<any>();
   const [closeTarget, setCloseTarget] = useState<any>();
   const [approval, setApproval] = useState<any>();
+  const [selectedApprovalIds, setSelectedApprovalIds] = useState<string[]>([]);
+  const [bulkConfirm, setBulkConfirm] = useState(false);
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkFailures, setBulkFailures] = useState<string[]>([]);
+  const bulkLock = useRef(false);
+  const unapprovedEntries: any[] = data?.unapproved_entries || [];
+  const visibleApprovalIds = unapprovedEntries.map((entry) => String(entry.id));
+  const selectedVisibleIds = visibleApprovalIds.filter((id) => selectedApprovalIds.includes(id));
+  const allVisibleSelected = visibleApprovalIds.length > 0 && selectedVisibleIds.length === visibleApprovalIds.length;
+  const toggleApproval = (id: string) => setSelectedApprovalIds((previous) =>
+    previous.includes(id) ? previous.filter((item) => item !== id) : [...previous, id],
+  );
   const [reportOpen, setReportOpen] = useState(false);
   const [reportWorkers, setReportWorkers] = useState<any[]>([]);
   const [reportBusy, setReportBusy] = useState(false);
@@ -177,6 +189,53 @@ export default function AttendanceV3({ user }: { user: User }) {
       break_minutes: Number(entry.effective_break_minutes ?? entry.break_minutes ?? 0),
       reason: '',
     });
+  }
+
+  async function approveSelectedEntries() {
+    if (bulkLock.current || busy || !selectedVisibleIds.length) return;
+    bulkLock.current = true;
+    setBulkBusy(true);
+    setBulkConfirm(false);
+    setBulkFailures([]);
+    const selected = unapprovedEntries.filter((entry) => selectedVisibleIds.includes(String(entry.id)));
+    const succeeded: string[] = [];
+    const failed: string[] = [];
+    try {
+      // Use the canonical approval action with no time or break edits.
+      // Sequential requests avoid competing updates to the same worker's account.
+      for (const entry of selected) {
+        try {
+          await api(`time-entries/${entry.id}/approve/`, {
+            method: 'POST',
+            body: JSON.stringify({}),
+          });
+          succeeded.push(String(entry.id));
+        } catch (error: any) {
+          failed.push(`${entry.worker_name} · ${dateTime(entry.clock_in)}: ${error?.message || 'Freigabe fehlgeschlagen.'}`);
+        }
+      }
+      setSelectedApprovalIds((previous) => previous.filter((id) => !succeeded.includes(id)));
+      // Remove confirmed successes immediately, even if refreshing fails.
+      setData((previous: any) => previous ? {
+        ...previous,
+        unapproved_entries: (previous.unapproved_entries || []).filter((entry: any) => !succeeded.includes(String(entry.id))),
+        counts: {
+          ...previous.counts,
+          unapproved_entries: Math.max(0, (previous.counts?.unapproved_entries || 0) - succeeded.length),
+          total: Math.max(0, (previous.counts?.total || 0) - succeeded.length),
+        },
+      } : previous);
+      try {
+        await load();
+      } catch {
+        failed.push('Die Liste konnte nicht aktualisiert werden. Bitte laden Sie die Seite neu.');
+      }
+      setBulkFailures(failed);
+      setToast(`${succeeded.length} Zeiteinträge freigegeben. ${selected.length - succeeded.length} nicht freigegeben.`);
+    } finally {
+      bulkLock.current = false;
+      setBulkBusy(false);
+    }
   }
 
   async function approveEntry() {
@@ -328,15 +387,40 @@ export default function AttendanceV3({ user }: { user: User }) {
 
         <section className="attendance-panel">
           <div className="attendance-section-head"><div><small>PRIORITÄT 2</small><h2>Nicht freigegebene Zeiten</h2></div></div>
-          {data.unapproved_entries?.length ? data.unapproved_entries.map((entry: any) => (
+          {unapprovedEntries.length > 0 && (
+            <div className="attendance-bulk-toolbar" style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 12, margin: '8px 0 16px' }}>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                <input type="checkbox" checked={allVisibleSelected} disabled={busy || bulkBusy}
+                  ref={(element) => { if (element) element.indeterminate = selectedVisibleIds.length > 0 && !allVisibleSelected; }}
+                  onChange={() => setSelectedApprovalIds(allVisibleSelected ? [] : visibleApprovalIds)} />
+                Alle angezeigten auswählen
+              </label>
+              <span aria-live="polite">{selectedVisibleIds.length} ausgewählt</span>
+              <IonButton size="small" disabled={!selectedVisibleIds.length || busy || bulkBusy}
+                onClick={() => setBulkConfirm(true)}>
+                {bulkBusy ? 'Freigabe läuft …' : 'Ausgewählte freigeben'}
+              </IonButton>
+            </div>
+          )}
+          {bulkFailures.length > 0 && (
+            <div className="attendance-report-error" role="alert">
+              {bulkFailures.map((failure, index) => <div key={index}>{failure}</div>)}
+            </div>
+          )}
+          {unapprovedEntries.length ? unapprovedEntries.map((entry: any) => (
             <div className="attendance-row" key={entry.id}>
-              <div className="attendance-person"><b>{entry.worker_name}</b><small>{entry.shift_title || 'Arbeitszeit'}</small></div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                <input type="checkbox" aria-label={`${entry.worker_name} · ${dateTime(entry.clock_in)} auswählen`}
+                  checked={selectedVisibleIds.includes(String(entry.id))} disabled={busy || bulkBusy}
+                  onChange={() => toggleApproval(String(entry.id))} />
+                <div className="attendance-person"><b>{entry.worker_name}</b><small>{entry.shift_title || 'Arbeitszeit'}</small></div>
+              </div>
               <div className="attendance-change">
                 <span>{dateTime(entry.clock_in)} – {dateTime(entry.clock_out)}</span>
                 <b>{minuteDurationLabel(entry.worked_minutes)} Std. netto</b>
                 <small>Pause: {entry.effective_break_minutes ?? entry.break_minutes ?? 0} Min.</small>
               </div>
-              <IonButton size="small" onClick={() => openApproval(entry)}>Prüfen & freigeben</IonButton>
+              <IonButton size="small" disabled={busy || bulkBusy} onClick={() => openApproval(entry)}>Prüfen & freigeben</IonButton>
             </div>
           )) : <Empty text="Keine abgeschlossenen Zeiten warten auf Freigabe." />}
         </section>
@@ -352,6 +436,13 @@ export default function AttendanceV3({ user }: { user: User }) {
           )) : <Empty text="Keine auffällig langen Timer." />}
         </section>
 
+        <IonAlert isOpen={bulkConfirm} onDidDismiss={() => setBulkConfirm(false)}
+          header="Ausgewählte Zeiten freigeben?"
+          message={`${selectedVisibleIds.length} ausgewählte Zeiteinträge werden mit den bestehenden Beginn-, Ende- und Pausenzeiten freigegeben.`}
+          buttons={[
+            { text: 'Abbrechen', role: 'cancel' },
+            { text: 'Freigeben', handler: () => { void approveSelectedEntries(); } },
+          ]} />
         <AbsencePanel rows={absences} manager onDecision={decideAbsence} />
         <IonModal isOpen={!!approval} onDidDismiss={() => setApproval(undefined)}>
           <div className="attendance-modal">
