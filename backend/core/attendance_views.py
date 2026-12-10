@@ -64,6 +64,16 @@ def _operational_time_entries():
     )
 
 
+def _attendance_entry_rows(queryset):
+    """Keep the legacy response intact without loading unused joined data."""
+    return queryset.select_related('shift__position', 'worker__user').defer(
+        'worker__wiw_payload', 'worker__skills', 'worker__open_shift_client_ids',
+        'worker__schedule_groups', 'worker__user__wiw_payload',
+        'shift__wiw_payload', 'shift__schedule_groups', 'shift__notes',
+        'shift__position__wiw_payload', 'shift__position__required_skills',
+    )
+
+
 def _is_imported_wiw_entry(entry):
     return bool(str(getattr(entry, 'wiw_time_id', '') or '').strip())
 
@@ -101,10 +111,10 @@ def employee_attendance_home(request):
 
     # Keep the complete closed history, including imported WIW rows. The mobile
     # Pay Periods view derives its range from the oldest available entry.
-    history_qs = TimeEntry.objects.select_related('shift__position', 'worker__user').filter(
+    history_qs = _attendance_entry_rows(TimeEntry.objects).filter(
         worker=worker,
         clock_out__isnull=False,
-    ).order_by('-clock_in')
+    ).order_by('-clock_in', 'pk')
 
     # Closed historical entries still belong in payroll/history. Forgotten open
     # timers, however, must never inflate the monthly total.
@@ -165,9 +175,9 @@ def attendance_history(request):
     else:
         return Response({'detail': 'Keine Berechtigung.'}, status=403)
 
-    queryset = queryset.select_related('shift__position', 'worker__user').filter(
+    queryset = _attendance_entry_rows(queryset).filter(
         clock_out__isnull=False,
-    ).order_by('-clock_in')
+    ).order_by('-clock_in', 'pk')
     # The legacy mobile client needs the full archive. Keep every field and
     # derive the count from the serialized result instead of a second query.
     history = TimeEntrySerializer(queryset, many=True, context={'request': request}).data
@@ -298,15 +308,15 @@ def attendance_exceptions(request):
         return Response({'detail': 'Keine Berechtigung.'}, status=403)
 
     now = timezone.now()
-    operational_entries = _operational_time_entries().select_related('worker__user', 'shift__position')
+    operational_entries = _attendance_entry_rows(_operational_time_entries())
     unapproved_qs = operational_entries.filter(
         clock_out__isnull=False,
         approved=False,
-    ).order_by('-clock_in')
+    ).order_by('-clock_in', 'pk')
     long_running_qs = operational_entries.filter(
         clock_out__isnull=True,
         clock_in__lte=now - timedelta(hours=12),
-    ).order_by('clock_in')
+    ).order_by('clock_in', 'pk')
     corrections_qs = TimeEntryCorrection.objects.select_related(
         'entry', 'requested_by__user'
     ).filter(
