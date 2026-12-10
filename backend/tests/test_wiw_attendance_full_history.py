@@ -60,3 +60,42 @@ def test_attendance_history_archive_is_role_scoped(auth_admin, auth_worker, auth
 
     client = auth_client.get('/api/attendance/history/')
     assert client.status_code == 403
+
+
+@pytest.mark.django_db
+def test_attendance_archive_projection_preserves_legacy_rows_and_query_count(
+    auth_admin, worker_user, shift, django_assert_num_queries,
+):
+    from core.attendance_views import _attendance_entry_rows
+    from core.serializers import TimeEntrySerializer
+
+    now = timezone.now()
+    rows = [
+        TimeEntry.objects.create(
+            worker=worker_user.worker_profile,
+            shift=shift if index != 2 else None,
+            clock_in=now,
+            clock_out=now + timedelta(hours=6),
+            break_minutes=0 if index == 0 else None,
+            approved=True,
+            wiw_time_id=f'projection-{index}',
+            wiw_payload={'source': 'historical', 'value': index},
+        )
+        for index in range(3)
+    ]
+    base = TimeEntry.objects.filter(pk__in=[row.pk for row in rows]).order_by('-clock_in', 'pk')
+    expected = TimeEntrySerializer(
+        base.select_related('worker__user', 'shift__position'), many=True,
+    ).data
+    with django_assert_num_queries(1):
+        actual = TimeEntrySerializer(_attendance_entry_rows(base), many=True).data
+    assert actual == expected
+
+    response = auth_admin.get('/api/attendance/history/')
+    assert response.status_code == 200
+    returned = [row for row in response.data['history'] if row['wiw_time_id'] in {
+        'projection-0', 'projection-1', 'projection-2',
+    }]
+    assert [row['id'] for row in returned] == [row['id'] for row in expected]
+    assert [row['worked_minutes'] for row in returned] == [row['worked_minutes'] for row in expected]
+    assert [row['wiw_payload'] for row in returned] == [row['wiw_payload'] for row in expected]
