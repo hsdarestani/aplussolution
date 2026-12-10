@@ -1463,146 +1463,66 @@ def worker_monthly_attendance_pdf(worker: WorkerProfile, record: WorkingTimeAcco
 
 
 def worker_pdf(worker: WorkerProfile, queryset) -> bytes:
+    """Management PDF: the same accounting evidence in the approved compact design."""
+    from .employee_overview_pdf import render_employee_overview
+
     rows = list(queryset.select_related('worker__user'))
     statements = _statement_map(rows)
     absences = absence_summary_map(rows)
-    prepared = []
+    months = []
     for row in rows:
-        item = record_dict(
-            row,
-            statements.get((str(row.worker_id), row.year_month)),
-            absence_summary=absences.get((str(row.worker_id), row.year_month)),
-        )
-        if _report_item_relevant(item):
-            prepared.append((row, item))
-    scoped_saldos = _scoped_saldo_map([item for _, item in prepared])
-    report_rows = [row for row, _ in prepared]
-    shift_notes = _shift_note_map(report_rows)
-    buffer = io.BytesIO()
-    styles = getSampleStyleSheet()
-    styles.add(ParagraphStyle(name='WTTitle', parent=styles['Title'], alignment=TA_CENTER, spaceAfter=12))
-    styles.add(ParagraphStyle(name='WTMonth', parent=styles['Heading2'], spaceBefore=4, spaceAfter=6))
-    doc = SimpleDocTemplate(
-        buffer,
-        pagesize=landscape(A4),
-        leftMargin=10 * mm,
-        rightMargin=10 * mm,
-        topMargin=12 * mm,
-        bottomMargin=12 * mm,
-    )
-    story = [
-        Paragraph('Arbeitszeit und Lohnkonto', styles['WTTitle']),
-        Paragraph(f'{worker.user} · {worker.get_employment_type_display()}', styles['Heading2']),
-        Spacer(1, 8),
-    ]
-
-    data = [[
-        'Monat', 'Ist', 'Soll', 'Basis', 'Monatssaldo', 'Übertrag', 'Saldo',
-        'Nacht', 'Sa.', 'So.', 'Feiertag', 'Abw.', 'Urlaub', 'Krank', 'Zuschläge', 'Brutto', 'Auszahlungs\nbetrag',
-    ]]
-    for row, item in prepared:
-        payroll = item.get('payroll_statement') or {}
-        scoped_saldo = scoped_saldos.get(
-            (str(item.get('worker_id') or ''), str(item.get('year_month') or '')),
-            Decimal('0.00'),
-        )
-        scoped_previous = (scoped_saldo - dec(item.get('monthly_balance_hours'))).quantize(TWO)
-        data.append([
-            row.year_month.strftime('%m/%Y'), item['ist_hours'], item['soll_hours'],
-            item['balance_reference_hours'], signed_saldo(item['monthly_balance_hours']), signed_saldo(scoped_previous),
-            signed_saldo(scoped_saldo), item['night_hours'], item['saturday_hours'], item['sunday_hours'], item['holiday_hours'],
-            item['absence_days'], item['vacation_days'], item['sick_days'],
-            f"{item['surcharge_amount']} €", f"{item['gross_with_surcharges']} €",
-            f"{payroll.get('transferred_amount')} €" if payroll.get('transferred_amount') else '–',
-        ])
-    # Leave room for the full Auszahlungsbetrag heading on landscape A4.
-    table = Table(data, repeatRows=1, colWidths=[17 * mm] + [15.4 * mm] * 15 + [25 * mm])
-    table.setStyle(TableStyle([
-        ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#163B65')),
-        ('TEXTCOLOR', (0, 0), (-1, 0), colors.white),
-        ('GRID', (0, 0), (-1, -1), .35, colors.HexColor('#CCD5E0')),
-        ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
-        ('ALIGN', (1, 1), (-1, -1), 'RIGHT'),
-        ('ROWBACKGROUNDS', (0, 1), (-1, -1), [colors.white, colors.HexColor('#F5F8FC')]),
-        ('FONTSIZE', (0, 0), (-1, -1), 7),
-        ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
-    ]))
-    story.append(table)
-    story.append(Spacer(1, 8))
-    story.append(Paragraph(
-        'IST basiert auf tatsächlichen freigegebenen A+ Zeiten und historischem WIW Altbestand. '
-        'Dienstplanzeiten dienen nur als Vergleich. Bezahlt sind die tatsächlich für den Monat '
-        'hinterlegten bezahlten Stunden. Feiertage gelten für Hessen; Zuschläge sind vertraglich einzustellen und nicht gesetzlich als Auszahlung vorgeschrieben.',
-        styles['BodyText'],
-    ))
-
-    for row_index, (row, item) in enumerate(prepared):
-        entries = sorted(
-            list(row.raw_entries or []),
-            key=lambda item: str(item.get('local_clock_in') or item.get('clock_in') or ''),
-        )
-        if not entries:
+        key = (str(row.worker_id), row.year_month)
+        item = record_dict(row, statements.get(key), absence_summary=absences.get(key))
+        if not _report_item_relevant(item):
             continue
-        story.append(PageBreak())
-        statement = statements.get((str(row.worker_id), row.year_month))
         payroll = item.get('payroll_statement') or {}
-        scoped_saldo = scoped_saldos.get(
-            (str(item.get('worker_id') or ''), str(item.get('year_month') or '')),
-            Decimal('0.00'),
+        salary = item.get('balance_basis') == 'soll_salary'
+        # Salary references are contractual, not paid-hour evidence.
+        # Hourly references are account data, not independently verified payment.
+        if item.get('is_open_month') or (salary and row.paid_total_hours is None):
+            paid = None
+        else:
+            paid = dec(item['paid_total_hours'] if salary else item['balance_reference_hours'])
+        payout_value = payroll.get('lexware_payout_amount')
+        if payout_value in (None, ''):
+            payout_value = payroll.get('transferred_amount')
+        net_value = payroll.get('net_amount')
+        raw_entries = sorted(
+            (entry for entry in (row.raw_entries or []) if isinstance(entry, dict)),
+            key=lambda entry: str(entry.get('local_clock_in') or entry.get('clock_in') or ''),
         )
-        story.append(Paragraph(row.year_month.strftime('%m/%Y'), styles['WTMonth']))
-        basis_label = 'Sollbasis' if item.get('balance_basis') == 'soll_salary' else 'Bezahlt'
-        compensation_text = (
-            f"Gehalt: {payroll.get('lexware_monthly_salary') or row.gross_amount} €"
-            if item.get('balance_basis') == 'soll_salary'
-            else f"Stundensatz: {item['hourly_rate']} €"
-        )
-        story.append(Paragraph(
-            f"Gearbeitet: {item['ist_hours']} Std. · {basis_label}: {item['balance_reference_hours']} Std. · "
-            f"Saldo Monat: {signed_saldo(item['monthly_balance_hours'])} Std. · Saldo Prüfjahr: {signed_saldo(scoped_saldo)} Std. · "
-            f"{compensation_text} · Feiertag Hessen: {item['holiday_hours']} Std. ({item['holiday_surcharge_amount']} €) · Brutto mit Zuschlägen: {item['gross_with_surcharges']} € · "
-            f"Lexware Auszahlungsbetrag: {payroll.get('transferred_amount') or '–'} € · "
-            f"Abwesenheit: {item['absence_days']} Tage (Urlaub {item['vacation_days']}, Krank {item['sick_days']})",
-            styles['BodyText'],
-        ))
-        story.append(Spacer(1, 6))
-        detail = [['Datum', 'Kunde / Ort', 'Soll', 'Ist', 'Pause', 'Netto', 'Nacht', 'Sa.', 'So.', 'Feiertag', 'Notiz']]
-        for entry in entries:
+        entries = []
+        for entry in raw_entries:
             client = str(entry.get('client_name') or 'Ohne Zuordnung')
             location = str(entry.get('location_name') or entry.get('position_name') or '')
-            if location:
+            if location and location != client:
                 client = f'{client} / {location}'
-            detail.append([
-                _pdf_date(entry.get('local_clock_in') or entry.get('clock_in')),
-                client,
-                f"{_pdf_clock(entry.get('planned_start'))} bis {_pdf_clock(entry.get('planned_end'))}",
-                f"{_pdf_clock(entry.get('local_clock_in') or entry.get('clock_in'))} bis {_pdf_clock(entry.get('local_clock_out') or entry.get('clock_out'))}",
-                f"{int(entry.get('break_minutes') or 0)} Min.",
-                _pdf_hours(entry.get('worked_minutes')),
-                _pdf_hours(entry.get('night_minutes')),
-                _pdf_hours(entry.get('saturday_minutes')),
-                _pdf_hours(entry.get('sunday_minutes')),
-                _pdf_hours(entry.get('holiday_minutes')),
-                shift_notes.get(str(entry.get('shift_id') or ''), ''),
-            ])
-        detail_table = Table(
-            detail,
-            repeatRows=1,
-            colWidths=[20 * mm, 43 * mm, 28 * mm, 28 * mm, 17 * mm, 17 * mm, 16 * mm, 14 * mm, 14 * mm, 14 * mm, 31 * mm],
-        )
-        detail_table.setStyle(TableStyle([
-            ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#163B65')),
-            ('TEXTCOLOR', (0, 0), (-1, 0), colors.white),
-            ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
-            ('GRID', (0, 0), (-1, -1), .35, colors.HexColor('#CCD5E0')),
-            ('ROWBACKGROUNDS', (0, 1), (-1, -1), [colors.white, colors.HexColor('#F5F8FC')]),
-            ('FONTSIZE', (0, 0), (-1, -1), 7),
-            ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
-        ]))
-        story.append(detail_table)
-
-    doc.build(story)
-    return buffer.getvalue()
+            start = entry.get('local_clock_in') or entry.get('clock_in')
+            end = entry.get('local_clock_out') or entry.get('clock_out')
+            end_clock = _pdf_clock(end)
+            if start and end and _pdf_date(start) != _pdf_date(end):
+                end_clock = f'{end_clock} ({_pdf_date(end)})'
+            entries.append({
+                'date': _pdf_date(start), 'client': client,
+                'start': _pdf_clock(start), 'end': end_clock,
+                'pause': int(entry.get('break_minutes') or 0),
+                'hours': _pdf_hours(entry.get('worked_minutes')),
+            })
+        months.append({
+            'period': row.year_month,
+            'ist': dec(item['ist_hours']),
+            'paid': paid,
+            'balance': dec(item['monthly_balance_hours']),
+            'salary': salary,
+            'payout': dec(payout_value) if payout_value not in (None, '') else None,
+            'net': dec(net_value) if net_value not in (None, '') else None,
+            'entries': entries,
+            'review_count': sum(bool(_entry_time_review(entry)) for entry in raw_entries),
+        })
+    master = _worker_master_data(worker)
+    name = worker.user.get_full_name().strip() or str(worker.user)
+    employment = master.get('employment_type_lexware') or worker.get_employment_type_display()
+    return render_employee_overview(name, employment, master.get('entry_date'), months)
 
 
 def _docx_bytes(document: Document) -> bytes:
