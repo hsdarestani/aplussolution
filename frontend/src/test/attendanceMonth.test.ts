@@ -39,6 +39,8 @@ describe('attendance history index', () => {
     expect(index.months.get('2026-12')?.entries).toEqual(rows.filter((_, i) => i % 2 === 1));
     expect(index.months.get('2026-11')?.minutes).toBe(6000 * 450);
     expect(index.months.get('2026-12')?.minutes).toBe(6000 * 300);
+    expect(index.months.get('2026-11')?.workers.size).toBe(60);
+    expect(index.months.get('2026-12')?.workers.size).toBe(60);
   });
   it('retains historic records, zero hours, and fallback duration calculation', () => {
     const entries = [
@@ -47,7 +49,7 @@ describe('attendance history index', () => {
     ];
     const result = indexAttendanceHistory(entries);
     expect(result.earliest).toBe('2021-01');
-    expect(result.months.get('2021-01')).toEqual({ entries, minutes: 90 });
+    expect(result.months.get('2021-01')).toEqual({ entries, minutes: 90, workers: new Set() });
     expect(indexAttendanceHistory([]).earliest).toBe('');
   });
 });
