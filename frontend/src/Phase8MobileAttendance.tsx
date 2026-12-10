@@ -93,7 +93,7 @@ export function attendanceMonthKey(value?: string) {
   if (!value || Number.isNaN(new Date(value).getTime())) return '';
   return dayKey(value).slice(0, 7);
 }
-type AttendanceMonth = { entries: any[]; minutes: number };
+type AttendanceMonth = { entries: any[]; minutes: number; workers: Set<string> };
 const EMPTY_ENTRIES: any[] = [];
 // One pass through history, rather than one scan per month on every render.
 export function indexAttendanceHistory(history: any[]) {
@@ -105,11 +105,12 @@ export function indexAttendanceHistory(history: any[]) {
     if (!earliest || month < earliest) earliest = month;
     let bucket = months.get(month);
     if (!bucket) {
-      bucket = { entries: [], minutes: 0 };
+      bucket = { entries: [], minutes: 0, workers: new Set<string>() };
       months.set(month, bucket);
     }
     bucket.entries.push(entry);
     bucket.minutes += entryMinutes(entry);
+    if (entry?.worker) bucket.workers.add(workerId(entry));
   }
   return { months, earliest };
 }
@@ -601,7 +602,7 @@ function Phase8MobileAttendance({ data, showWorker = false, isAdmin = false }: {
   }
 
   return <div className="wiw-pay-periods" data-testid="phase8-pay-periods">
-    <div className="wiw-mobile-screen-title">Abrechnungszeiträume</div>
+    <div className="wiw-mobile-screen-title">{showWorker ? 'Team-Zeiterfassung' : 'Meine Arbeitszeiten'}</div>
     <div className="wiw-attendance-role-note">
       <b>{showWorker ? 'Abrechnungszeiträume' : 'Deine Zeiterfassung'}</b>
       <span>{showWorker ? 'Einträge, Mitarbeiter und Gesamtstunden pro Monat auf einen Blick.' : 'Monate ohne erfasste Arbeitszeit sind deutlich als leer markiert.'}</span>
@@ -624,7 +625,7 @@ function Phase8MobileAttendance({ data, showWorker = false, isAdmin = false }: {
       const hasTime = count > 0;
       return <button type="button" className={`wiw-period-row ${hasTime ? 'has-time' : 'is-empty'}`} key={item.key} onClick={() => { setSelected(item.key); setSelectedWorker(undefined); setSelectedEntry(undefined); }}>
         <strong>{item.label}</strong>
-        <small className="wiw-period-meta">{hasTime ? `${count} Einträge · ${hoursFormatter.format(minutes / 60)} Std.` : 'Keine Arbeitszeit erfasst'}</small>
+        <small className="wiw-period-meta">{hasTime ? `${count} Einträge · ${showWorker ? `${bucket?.workers.size || 0} Mitarbeiter · ` : ''}${hoursFormatter.format(minutes / 60)} Std.` : showWorker ? 'Keine Zeiteinträge im Team' : 'Keine Arbeitszeit erfasst'}</small>
         <span className={`wiw-period-circle ${hasTime ? 'has-data' : 'empty'}`} aria-label={hasTime ? 'Zeiten vorhanden' : 'Keine Zeiten vorhanden'}>{hasTime ? '✓' : '–'}</span>
       </button>;
     })}
