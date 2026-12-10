@@ -202,6 +202,24 @@ describe('PayrollWorkspaceEnhancer', () => {
     expect(apiMock.mock.calls.some(([path]) => path === 'working-time/lexware-import/')).toBe(false);
   });
 
+  it('uses the annual PDF as primary export and keeps the detailed Word export', async () => {
+    Object.defineProperty(URL, 'createObjectURL', { value: vi.fn(() => 'blob:demo'), configurable: true });
+    Object.defineProperty(URL, 'revokeObjectURL', { value: vi.fn(), configurable: true });
+    render(<PayrollWorkspaceEnhancer standalone />);
+    const workspace = await screen.findByTestId('payroll-workspace');
+    const select = within(workspace).getByLabelText('Mitarbeiter auswählen');
+    await waitFor(() => expect(within(select).getByRole('option', { name: 'Anna Becker' })).toBeInTheDocument());
+    fireEvent.change(select, { target: { value: 'worker-1' } });
+    fireEvent.click(within(workspace).getByRole('button', { name: '01 PDF Arbeitszeit' }));
+    await waitFor(() => expect(apiBlobMock).toHaveBeenCalledWith(
+      'working-time/pdf/worker-1/?year=2026',
+    ));
+    fireEvent.click(within(workspace).getByRole('button', { name: '04 Word Detailnachweis' }));
+    await waitFor(() => expect(apiBlobMock).toHaveBeenCalledWith(
+      'working-time/docx/worker-1/?year=2026',
+    ));
+  });
+
   it('downloads a separate monthly Arbeitszeitnachweis next to existing PDF', async () => {
     Object.defineProperty(URL, 'createObjectURL', { value: vi.fn(() => 'blob:demo'), configurable: true });
     Object.defineProperty(URL, 'revokeObjectURL', { value: vi.fn(), configurable: true });

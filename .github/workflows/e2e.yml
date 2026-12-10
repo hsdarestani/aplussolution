@@ -24,7 +24,15 @@ jobs:
         run: npm install --no-audit --no-fund --package-lock=false
       - name: Install Chromium
         working-directory: frontend
-        run: npx playwright install --with-deps chromium
+        run: |
+          set -euo pipefail
+          # Refresh the hosted runner's apt metadata before installing browser dependencies.
+          # Retry transient mirror/index failures without skipping dependency checks.
+          for attempt in 1 2 3; do
+            if sudo apt-get update -o Acquire::Retries=3 && npx playwright install --with-deps chromium; then exit 0; fi
+            sleep 10
+          done
+          exit 1
       - name: Run browser E2E and responsive QA
         working-directory: frontend
         run: npm run test:e2e

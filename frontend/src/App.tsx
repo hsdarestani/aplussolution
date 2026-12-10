@@ -476,7 +476,7 @@ function Dashboard({
           <IonButton fill="outline" onClick={() => navigate('schedule')}><IonIcon slot="start" icon={calendarOutline} />Dienstplan</IonButton>
           <IonButton fill="outline" onClick={() => navigate('time')}><IonIcon slot="start" icon={stopwatchOutline} />Zeiterfassung</IonButton>
           <IonButton fill="outline" onClick={() => navigate('people')}><IonIcon slot="start" icon={peopleOutline} />Personal</IonButton>
-          <IonButton fill="clear" href="?view=operations#arbeitszeitkonto">Arbeitszeit & Lohn</IonButton>
+          <IonButton fill="clear" href="?view=payroll">Arbeitszeit & Lohn</IonButton>
         </div>
       )}
       <div className="stats">
@@ -3247,7 +3247,8 @@ export default function App() {
 
   useEffect(() => {
     const syncViewFromUrl = () => {
-      const requested = new URLSearchParams(window.location.search).get('view') as View | null;
+      const queryView = new URLSearchParams(window.location.search).get('view');
+      const requested = (queryView === 'operations' && window.location.hash === '#arbeitszeitkonto' ? 'payroll' : queryView) as View | null;
       if (requested && APP_VIEWS.includes(requested)) {
         setView(requested);
         setMobileMenuOpen(false);
