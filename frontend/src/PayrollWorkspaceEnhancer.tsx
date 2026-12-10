@@ -695,7 +695,7 @@ export default function PayrollWorkspaceEnhancer({ standalone = false }: { stand
         ? month.slice(0, 4)
         : String(selectedYear);
       const result = await apiBlob(`working-time/pdf/${selectedWorkerId}/?year=${encodeURIComponent(reportYear)}`);
-      triggerBlobDownload(result.blob, result.filename || '04_Pruefnachweis_Mitarbeiter.pdf');
+      triggerBlobDownload(result.blob, result.filename || '01_Arbeitszeituebersicht.pdf');
     } catch (error: any) {
       setMessage(error?.message || 'Prüfnachweis konnte nicht erstellt werden.');
     } finally {
@@ -910,10 +910,10 @@ export default function PayrollWorkspaceEnhancer({ standalone = false }: { stand
           <p>Ein Mitarbeiter. Eine nachvollziehbare Monatsakte. Ist Zeiten, Dienstplan und tatsächliche Zahlung bleiben getrennt und trotzdem direkt vergleichbar.</p>
         </div>
         <div className="payroll-hero-actions">
-          <button type="button" className="payroll-secondary" onClick={() => void downloadArbeitszeitWord()} disabled={!selectedWorkerId || busyId === 'export:arbeitszeit-word'}>01 Word Arbeitszeit</button>
+          <button type="button" className="payroll-secondary" onClick={() => void downloadSelectedWorkerPdf()} disabled={!selectedWorkerId || busyId === 'export:worker-pdf'}>01 PDF Arbeitszeit</button>
           <button type="button" className="payroll-secondary" onClick={() => void downloadExport('xlsx')} disabled={busyId === 'export:xlsx'}>02 Excel Gesamt</button>
           <button type="button" className="payroll-secondary" onClick={() => void downloadLexwareWord()} disabled={month === 'all' || busyId === 'export:lexware-word'}>03 Word Lexware (alle)</button>
-          <button type="button" className="payroll-secondary" onClick={() => void downloadSelectedWorkerPdf()} disabled={!selectedWorkerId || busyId === 'export:worker-pdf'}>04 PDF Prüfnachweis</button>
+          <button type="button" className="payroll-secondary" onClick={() => void downloadArbeitszeitWord()} disabled={!selectedWorkerId || busyId === 'export:arbeitszeit-word'}>04 Word Detailnachweis</button>
           <button type="button" className="payroll-secondary" onClick={() => void downloadAuditWord()} disabled={busyId === 'export:audit-word'}>05 Word Prüfbericht (alle)</button>
           <button type="button" onClick={() => setSettingsOpen(value => !value)}>{settingsOpen ? 'Stammdaten schließen' : 'Stammdaten'}</button>
         </div>
