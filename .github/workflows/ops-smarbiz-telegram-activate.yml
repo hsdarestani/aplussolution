@@ -1,0 +1,373 @@
+name: Activate Smarbiz encrypted Telegram backup delivery
+on:
+  push:
+    branches: [ops/smarbiz-priority-backup-audit-20261211]
+    paths: [.github/workflows/ops-smarbiz-telegram-activate.yml]
+permissions: {}
+concurrency:
+  group: smarbiz-telegram-activate
+  cancel-in-progress: false
+jobs:
+  activate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Seal channel configuration for this host
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          SMARBIZ_CHAT_ID: '-1005810949182'
+          HOST_PROVISION_RECIPIENT: age1qsxuw84ca046re5tl0eqyr3pgjfdjmmy8ayfpmhd39v4yjjvc57q0td3fz
+        run: |
+          set -euo pipefail
+          umask 077
+          bundle="$RUNNER_TEMP/smarbiz-age.tar.gz"
+          curl -fsSL --proto '=https' --max-time 120 https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-linux-amd64.tar.gz -o "$bundle"
+          printf '%s  %s\n' '63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd' "$bundle" | sha256sum -c
+          tar -xzf "$bundle" -C "$RUNNER_TEMP" age/age
+          python3 - <<'PY'
+          import base64, json, os, re, subprocess
+          token = os.environ["TELEGRAM_BOT_TOKEN"]
+          chat = os.environ["SMARBIZ_CHAT_ID"]
+          if not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", token) or not re.fullmatch(r"-100[0-9]+", chat):
+              raise SystemExit("Missing or invalid channel configuration")
+          payload = json.dumps({"token": token, "chat_id": chat}).encode()
+          age = os.path.join(os.environ["RUNNER_TEMP"], "age", "age")
+          sealed = subprocess.run([age, "-r", os.environ["HOST_PROVISION_RECIPIENT"]], input=payload,
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True, timeout=30).stdout
+          value = base64.b64encode(sealed).decode()
+          print("::add-mask::" + value)
+          with open(os.environ["GITHUB_ENV"], "a") as file:
+              file.write("SMARBIZ_SEALED=" + value + "\n")
+          PY
+      - name: Activate backup delivery on the verified host
+        env:
+          PRIMARY_HOST: ${{ secrets.STRATO_HOST }}
+          PRIMARY_KEY: ${{ secrets.STRATO_SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$PRIMARY_HOST"
+          test -n "$PRIMARY_KEY"
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          chmod 600 "$key"
+          printf '%s\n' "$PRIMARY_KEY" > "$key"
+          [[ "$SMARBIZ_SEALED" =~ ^[A-Za-z0-9+/=]+$ ]]
+          ssh -i "$key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 root@"$PRIMARY_HOST" "SMARBIZ_SEALED='$SMARBIZ_SEALED' bash -se" <<'REMOTE'
+          set -eu
+          umask 077
+          stage=/opt/smarbiz-backup
+          spool=/var/lib/smarbiz-backup
+          test "$(id -u)" = 0
+          for dir in "$stage" "$spool"; do
+            test -d "$dir" && test ! -L "$dir"
+            test "$(stat -c '%u:%a' "$dir")" = 0:700
+          done
+          exec 8>"$stage/.telegram-activate.lock"
+          flock -n 8
+          for file in agent-pq.py config.json telegram_delivery.py telegram-provision.agekey; do
+            test -f "$stage/$file" && test ! -L "$stage/$file"
+            test "$(stat -c '%u:%a' "$stage/$file")" = 0:600
+          done
+          systemctl is-enabled --quiet smarbiz-local-capture.timer
+          systemctl is-active --quiet smarbiz-local-capture.timer
+          systemctl --version | awk 'NR == 1 {if ($2 < 249) exit 1}'
+          if systemctl is-active --quiet smarbiz-backup.timer; then
+            echo 'Unexpected second backup timer is active'
+            exit 1
+          fi
+          
+          work=$(mktemp -d "$stage/.telegram-install.XXXXXXXX")
+          trap 'rm -rf "$work"' EXIT
+          printf '%s' "$SMARBIZ_SEALED" | base64 -d > "$work/credentials.age"
+          unset SMARBIZ_SEALED
+          "$stage/age-v1.4.0" --decrypt --identity "$stage/telegram-provision.agekey" \
+            --output "$work/telegram.json" "$work/credentials.age" 2>/dev/null
+          python3 - "$stage/config.json" "$work/telegram.json" <<'PY'
+          import hashlib
+          import json
+          import re
+          import sys
+          with open(sys.argv[1]) as file:
+              config = json.load(file)
+          with open(sys.argv[2]) as file:
+              credentials = json.load(file)
+          if (
+              hashlib.sha256(config["recipient"].encode()).hexdigest() != "13c9becf4071784c5f123eae30434768cb3d0330387080419d0bdefb8e26002d"
+              or "solution-production" not in {target["name"] for target in config["targets"]}
+              or config["spool"] != "/var/lib/smarbiz-backup"
+              or not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", credentials["token"])
+              or not re.fullmatch(r"-100[0-9]+", credentials["chat_id"])
+          ):
+              sys.exit("Backup configuration or destination failed validation")
+          PY
+          
+          cat > "$work/telegram_ops.py" <<'PY'
+          #!/usr/bin/env python3
+          """Deliver only enrolled backups and check durable Telegram receipts."""
+          import argparse
+          import datetime as dt
+          import fcntl
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import stat
+          import time
+          import urllib.parse
+          import urllib.request
+          
+          from telegram_delivery import PART_SIZE, TOKEN, atomic_json, deliver_archive
+          
+          ROOT = Path("/opt/smarbiz-backup")
+          SPOOL = Path("/var/lib/smarbiz-backup")
+          FRESH_SECONDS = 6 * 3600
+          STAMP = re.compile(r"(?P<target>[A-Za-z0-9][A-Za-z0-9_.-]*)_(?P<utc>\d{8}T\d{12}Z)\.dump\.age")
+          CIPHERTEXT = b"age-encryption.org/v1\n"
+          PQ_STANZA = b"-> mlkem768x25519 "
+          DIGEST = re.compile(r"[0-9a-f]{64}")
+          
+          
+          def private(path, directory=False):
+              mode = path.lstat()
+              expected = stat.S_ISDIR if directory else stat.S_ISREG
+              if mode.st_uid != 0 or mode.st_mode & 0o077 or not expected(mode.st_mode):
+                  raise ValueError("unsafe backup path")
+              return mode
+          
+          
+          def read_private(path):
+              private(path)
+              return json.loads(path.read_text())
+          
+          
+          def destinations():
+              credentials = read_private(ROOT / "telegram.json")
+              if not TOKEN.fullmatch(credentials["token"]) or not re.fullmatch(r"-100\d+", credentials["chat_id"]):
+                  raise ValueError("invalid configured destination")
+              return credentials["token"], credentials["chat_id"]
+          
+          
+          def archived(target):
+              for path in sorted(SPOOL.glob(target + "_*.dump.age")):
+                  match = STAMP.fullmatch(path.name)
+                  if match and match["target"] == target:
+                      timestamp = dt.datetime.strptime(match["utc"], "%Y%m%dT%H%M%S%fZ").replace(tzinfo=dt.timezone.utc)
+                      yield timestamp.timestamp(), path
+          
+          
+          def pq_archive(path):
+              private(path)
+              with path.open("rb") as file:
+                  if file.readline(len(CIPHERTEXT) + 1) != CIPHERTEXT or not file.read(len(PQ_STANZA)) == PQ_STANZA:
+                      raise ValueError("expected an age hybrid encrypted archive")
+                  stanza = file.readline(8192)
+                  if not stanza.endswith(b"\n"):
+                      raise ValueError("invalid age stanza")
+                  for _ in range(32):
+                      line = file.readline(8192)
+                      if line.startswith(b"--- "):
+                          if not file.read(32):
+                              break
+                          return
+                      if line.startswith(b"-> ") or not line.endswith(b"\n"):
+                          break
+              raise ValueError("invalid age header or additional recipient")
+          
+          
+          def fresh(timestamp):
+              return -90 <= time.time() - timestamp <= FRESH_SECONDS
+          
+          
+          def deliver(targets):
+              token, chat = destinations()
+              receipts = SPOOL / "telegram-receipts"
+              receipts.mkdir(mode=0o700, exist_ok=True)
+              private(receipts, directory=True)
+              failures = 0
+              with (SPOOL / ".telegram-ops.lock").open("a") as lock:
+                  fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                  scope_file = receipts / "scope.json"
+                  if scope_file.exists():
+                      scope = read_private(scope_file)
+                      if set(scope["start"]) != set(targets) or scope["chat_id"] != chat:
+                          raise ValueError("delivery enrollment differs from stored scope")
+                  else:
+                      start = {}
+                      for target in targets:
+                          latest = max(archived(target), default=None)
+                          if latest is None or not fresh(latest[0]):
+                              raise ValueError("no fresh encrypted archive to enroll")
+                          pq_archive(latest[1])
+                          start[target] = latest[0]
+                      scope = {"chat_id": chat, "start": start}
+                      atomic_json(scope_file, scope)
+                  for target in targets:
+                      for timestamp, archive in archived(target):
+                          if timestamp < scope["start"][target]:
+                              continue
+                          try:
+                              record = receipts / (archive.name + ".json")
+                              if record.exists() and read_private(record).get("complete") is True:
+                                  continue
+                              pq_archive(archive)
+                              deliver_archive(archive, receipts, token, chat)
+                          except Exception:
+                              failures += 1
+                  if failures:
+                      print("TELEGRAM_DELIVERY_FAILED")
+                  return int(failures > 0)
+          
+          
+          def status(targets):
+              receipts = SPOOL / "telegram-receipts"
+              private(receipts, directory=True)
+              scope = read_private(receipts / "scope.json")
+              if set(scope["start"]) != set(targets):
+                  raise ValueError("missing delivery enrollment")
+              verified = 0
+              for target in targets:
+                  for timestamp, archive in reversed(list(archived(target))):
+                      if timestamp < scope["start"][target] or not fresh(timestamp):
+                          continue
+                      record = receipts / (archive.name + ".json")
+                      if not record.exists():
+                          continue
+                      receipt = read_private(record)
+                      size = private(archive).st_size
+                      part_count = (size + PART_SIZE - 1) // PART_SIZE
+                      parts = receipt.get("parts", [])
+                      manifest = receipt.get("manifest_receipt", {})
+                      if (
+                          receipt.get("complete") is True
+                          and receipt.get("filename") == archive.name
+                          and receipt.get("size") == size > 0
+                          and DIGEST.fullmatch(receipt.get("sha256", ""))
+                          and len(parts) == part_count
+                          and all(part.get("message_id", 0) > 0 and DIGEST.fullmatch(part.get("sha256", "")) for part in parts)
+                          and sum(part.get("size", 0) for part in parts) == size
+                          and manifest.get("message_id", 0) > 0
+                      ):
+                          verified += 1
+                          break
+              print(f"FRESH_TELEGRAM_RECEIPTS={verified}/{len(targets)}", flush=True)
+              return int(verified != len(targets))
+          
+          
+          def alert(project):
+              token, chat = destinations()
+              body = urllib.parse.urlencode({
+                  "chat_id": chat,
+                  "text": f"Smarbiz Backup Guardian: {project} capture or Telegram delivery failed. Check the backup service.",
+              }).encode()
+              request = urllib.request.Request("https://api.telegram.org/bot" + token + "/sendMessage", data=body)
+              with urllib.request.urlopen(request, timeout=20) as response:
+                  result = json.load(response)
+              if result.get("ok") is not True or str(result["result"]["chat"]["id"]) != chat:
+                  raise ValueError("failure alert not confirmed")
+              print("BACKUP_FAILURE_ALERT_CONFIRMED")
+              return 0
+          
+          
+          def main():
+              os.umask(0o077)
+              parser = argparse.ArgumentParser()
+              parser.add_argument("mode", choices=("deliver", "status", "alert"))
+              parser.add_argument("project")
+              parser.add_argument("targets", nargs="+")
+              args = parser.parse_args()
+              private(ROOT, directory=True)
+              private(SPOOL, directory=True)
+              if args.mode == "alert":
+                  return alert(args.project)
+              if not all(re.fullmatch(r"[a-z0-9-]+", name) for name in args.targets):
+                  raise ValueError("invalid target scope")
+              if args.mode == "deliver":
+                  return deliver(args.targets)
+              return status(args.targets)
+          
+          
+          if __name__ == "__main__":
+              try:
+                  raise SystemExit(main())
+              except Exception:
+                  print("BACKUP_TELEGRAM_OPERATION_FAILED", flush=True)
+                  raise SystemExit(1)
+          PY
+          python3 -m py_compile "$work/telegram_ops.py"
+          
+          cat > "$work/smarbiz-telegram-delivery.service" <<'UNIT'
+          [Unit]
+          Description=Deliver approved encrypted Smarbiz archives to Telegram
+          Wants=network-online.target
+          After=network-online.target
+          OnFailure=smarbiz-telegram-failure.service
+          
+          [Service]
+          Type=oneshot
+          User=root
+          UMask=0077
+          ExecStart=/usr/bin/python3 /opt/smarbiz-backup/telegram_ops.py deliver Solution solution-production
+          PrivateTmp=true
+          NoNewPrivileges=true
+          ProtectSystem=strict
+          ProtectHome=true
+          ReadWritePaths=/var/lib/smarbiz-backup
+          TimeoutStartSec=45min
+          UNIT
+          
+          cat > "$work/smarbiz-telegram-failure.service" <<'UNIT'
+          [Unit]
+          Description=Notify the Telegram channel about a failed Smarbiz backup
+          
+          [Service]
+          Type=oneshot
+          User=root
+          UMask=0077
+          ExecStart=/usr/bin/python3 /opt/smarbiz-backup/telegram_ops.py alert Solution solution-production
+          PrivateTmp=true
+          NoNewPrivileges=true
+          ProtectSystem=strict
+          ProtectHome=true
+          TimeoutStartSec=40s
+          UNIT
+          
+          cat > "$work/telegram.conf" <<'UNIT'
+          [Unit]
+          OnSuccess=smarbiz-telegram-delivery.service
+          OnFailure=smarbiz-telegram-failure.service
+          UNIT
+          
+          systemd-analyze verify "$work/smarbiz-telegram-delivery.service" "$work/smarbiz-telegram-failure.service"
+          
+          publish() {
+            source_file=$1
+            destination=$2
+            mode=$3
+            test ! -L "$destination"
+            if [ -e "$destination" ]; then
+              test -f "$destination"
+              test "$(stat -c '%u:%a' "$destination")" = "0:$mode"
+            fi
+            tmp_file=$(mktemp "$(dirname "$destination")/.smarbiz-publish.XXXXXXXX")
+            install -m "$mode" "$source_file" "$tmp_file"
+            mv -fT "$tmp_file" "$destination"
+          }
+          publish "$work/telegram.json" "$stage/telegram.json" 600
+          publish "$work/telegram_ops.py" "$stage/telegram_ops.py" 600
+          for unit in smarbiz-telegram-delivery.service smarbiz-telegram-failure.service; do
+            publish "$work/$unit" "/etc/systemd/system/$unit" 644
+          done
+          systemctl daemon-reload
+          systemctl start smarbiz-telegram-delivery.service
+          /usr/bin/python3 "$stage/telegram_ops.py" status Solution solution-production
+          
+          dropin=/etc/systemd/system/smarbiz-local-capture.service.d
+          test ! -L "$dropin"
+          install -d -m 0755 "$dropin"
+          publish "$work/telegram.conf" "$dropin/60-smarbiz-telegram.conf" 644
+          systemctl daemon-reload
+          systemctl is-active --quiet smarbiz-local-capture.timer
+          systemctl show -p OnSuccess --value smarbiz-local-capture.service | tr ' ' '\n' | grep -Fxq smarbiz-telegram-delivery.service
+          systemctl show -p OnFailure --value smarbiz-local-capture.service | tr ' ' '\n' | grep -Fxq smarbiz-telegram-failure.service
+          echo BACKUP_DELIVERY_AND_ALERT_HOOKS_ACTIVE
+          REMOTE
