@@ -166,7 +166,7 @@ jobs:
                   for _ in range(32):
                       line = file.readline(8192)
                       if line.startswith(b"--- "):
-                          if not file.read(32):
+                          if len(file.read(32)) != 32:
                               break
                           return
                       if line.startswith(b"-> ") or not line.endswith(b"\n"):
@@ -334,7 +334,7 @@ jobs:
           cat > "$work/telegram.conf" <<'UNIT'
           [Unit]
           OnSuccess=smarbiz-telegram-delivery.service
-          OnFailure=smarbiz-telegram-failure.service
+          OnFailure=smarbiz-telegram-failure.service smarbiz-telegram-delivery.service
           UNIT
           
           systemd-analyze verify "$work/smarbiz-telegram-delivery.service" "$work/smarbiz-telegram-failure.service"
