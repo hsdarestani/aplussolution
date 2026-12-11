@@ -1,0 +1,54 @@
+name: Verify the normal four-hour backup service delivers to Telegram
+on:
+  push:
+    branches: [ops/smarbiz-priority-backup-audit-20261211]
+    paths: [.github/workflows/ops-smarbiz-delivery-canary.yml]
+permissions: {}
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 9
+    steps:
+      - name: Verify normal capture triggers a new Telegram delivery
+        env:
+          PRIMARY_HOST: ${{ secrets.STRATO_HOST }}
+          PRIMARY_KEY: ${{ secrets.STRATO_SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$PRIMARY_HOST"
+          test -n "$PRIMARY_KEY"
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          chmod 600 "$key"
+          printf '%s\n' "$PRIMARY_KEY" > "$key"
+          ssh -i "$key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 root@"$PRIMARY_HOST" 'bash -se' <<'REMOTE'
+          set -eu
+          systemctl is-active --quiet smarbiz-local-capture.timer
+          test "$(systemctl show -p ActiveState --value smarbiz-local-capture.service)" = inactive
+          started=$(date +%s)
+          systemctl start --no-block smarbiz-local-capture.service
+          /usr/bin/python3 - "$started" "solution-production" <<'PY'
+          import os
+          import sys
+          import time
+          sys.path.insert(0, "/opt/smarbiz-backup")
+          import telegram_ops as ops
+          
+          started, target = int(sys.argv[1]), sys.argv[2]
+          deadline = time.monotonic() + 6 * 60
+          receipts = ops.SPOOL / "telegram-receipts"
+          while time.monotonic() < deadline:
+              for timestamp, archive in ops.archived(target):
+                  if timestamp < started:
+                      continue
+                  receipt = receipts / (archive.name + ".json")
+                  if receipt.exists():
+                      data = ops.read_private(receipt)
+                      if data.get("complete") is True and data.get("manifest_receipt", {}).get("message_id", 0) > 0:
+                          if ops.status([target]) == 0:
+                              print("NORMAL_CAPTURE_HOOK_DELIVERED_NEW_ARCHIVE", flush=True)
+                              sys.exit(0)
+              time.sleep(5)
+          sys.exit("No new confirmed Telegram receipt from the capture hook")
+          PY
+          REMOTE
