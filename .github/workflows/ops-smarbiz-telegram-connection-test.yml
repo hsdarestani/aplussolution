@@ -1,0 +1,30 @@
+name: Backup Telegram connection test (synthetic only)
+on:
+  push:
+    branches: [ops/smarbiz-priority-backup-audit-20261211]
+    paths: [.github/workflows/ops-smarbiz-telegram-connection-test.yml]
+permissions: {}
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Send fixed non-sensitive connection test
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, urllib.request, urllib.parse, sys
+          token = os.environ.get("TELEGRAM_BOT_TOKEN", "")
+          if not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", token):
+              sys.exit("Missing or invalid bot secret")
+          body = urllib.parse.urlencode({"chat_id":"-1005810949182","text":"Smarbiz Backup Guardian: aplussolution synthetic connection test. No production data."}).encode()
+          try:
+              with urllib.request.urlopen(urllib.request.Request("https://api.telegram.org/bot"+token+"/sendMessage", data=body), timeout=30) as r:
+                  d=json.load(r)
+              assert d.get("ok") is True
+              assert str(d["result"]["chat"]["id"])=="-1005810949182"
+          except Exception:
+              sys.exit("Telegram test failed; inspect token and channel permissions")
+          print("SYNTHETIC_TELEGRAM_CONNECTION_PASS")
+          PY
