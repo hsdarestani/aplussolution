@@ -1,0 +1,64 @@
+name: Monitor Smarbiz Telegram backups
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/smarbiz-backup-monitor.yml]
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: smarbiz-telegram-monitor
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check recent Telegram receipts on the verified host
+        env:
+          PRIMARY_HOST: ${{ secrets.STRATO_HOST }}
+          PRIMARY_KEY: ${{ secrets.STRATO_SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$PRIMARY_HOST"
+          test -n "$PRIMARY_KEY"
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          chmod 600 "$key"
+          printf '%s\n' "$PRIMARY_KEY" > "$key"
+          ssh -i "$key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 root@"$PRIMARY_HOST" 'bash -se' <<'REMOTE'
+          set -eu
+          systemctl is-active --quiet smarbiz-local-capture.timer
+          systemctl is-enabled --quiet smarbiz-local-capture.timer
+          systemctl show -p OnSuccess --value smarbiz-local-capture.service | tr ' ' '\n' | grep -Fxq smarbiz-telegram-delivery.service
+          systemctl show -p OnFailure --value smarbiz-local-capture.service | tr ' ' '\n' | grep -Fxq smarbiz-telegram-failure.service
+          systemctl show -p OnFailure --value smarbiz-telegram-delivery.service | tr ' ' '\n' | grep -Fxq smarbiz-telegram-failure.service
+          exec /usr/bin/python3 /opt/smarbiz-backup/telegram_ops.py status Solution solution-production
+          REMOTE
+      - name: Notify from GitHub if a backup is missing or the host is unreachable
+        if: failure()
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          SMARBIZ_CHAT_ID: '-1005810949182'
+        run: |
+          python3 - <<'PY'
+          import json, os, re, urllib.parse, urllib.request
+          token = os.environ.get("TELEGRAM_BOT_TOKEN", "")
+          chat = os.environ["SMARBIZ_CHAT_ID"]
+          if not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", token):
+              raise SystemExit("Missing alert credentials")
+          body = urllib.parse.urlencode({
+              "chat_id": chat,
+              "text": "Smarbiz Backup Guardian: Solution has no verified recent Telegram backup or its monitor cannot reach the host.",
+          }).encode()
+          try:
+              req = urllib.request.Request("https://api.telegram.org/bot" + token + "/sendMessage", data=body)
+              with urllib.request.urlopen(req, timeout=20) as response:
+                  result = json.load(response)
+              if result.get("ok") is not True or str(result["result"]["chat"]["id"]) != chat:
+                  raise ValueError()
+          except Exception:
+              raise SystemExit("Independent Telegram alert could not be confirmed")
+          print("INDEPENDENT_MISSING_BACKUP_ALERT_CONFIRMED")
+          PY
