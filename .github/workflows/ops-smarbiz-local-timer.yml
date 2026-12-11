@@ -1,0 +1,111 @@
+name: Enable four-hour local encrypted backup timer
+on:
+  push:
+    branches: [ops/smarbiz-priority-backup-audit-20261211]
+    paths: [.github/workflows/ops-smarbiz-local-timer.yml]
+permissions:
+  contents: read
+jobs:
+  stage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Enable local capture only with capacity guard
+        env:
+          PRIMARY_HOST: ${{ secrets.STRATO_HOST }}
+          PRIMARY_KEY: ${{ secrets.STRATO_SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$PRIMARY_HOST"
+          test -n "$PRIMARY_KEY"
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          chmod 600 "$key"
+          printf '%s\n' "$PRIMARY_KEY" > "$key"
+          ssh -i "$key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 root@"$PRIMARY_HOST" 'bash -se' <<'REMOTE'
+          set -eu
+          test "$(id -u)" = 0
+          umask 077
+          stage=/opt/smarbiz-backup
+          test ! -L "$stage"
+          test "$(stat -c '%u:%a' "$stage")" = 0:700
+          for f in agent-pq.py config.json; do
+            test -f "$stage/$f" && test ! -L "$stage/$f"
+            test "$(stat -c '%u:%a' "$stage/$f")" = 0:600
+          done
+          test -x "$stage/age-v1.4.0"
+          test ! -L /var/lib/smarbiz-backup
+          test "$(stat -c '%u:%a' /var/lib/smarbiz-backup)" = 0:700
+          # Never run two backup schedulers simultaneously.
+          if systemctl is-active --quiet smarbiz-backup.timer; then
+            echo EXISTING_BACKUP_TIMER_ACTIVE
+            exit 1
+          fi
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          cat > "$tmp/local-capture.sh" <<'LOCAL'
+          #!/bin/sh
+          set -eu
+          umask 077
+          spool=/var/lib/smarbiz-backup
+          # Bound retained local data without deleting any unconfirmed recovery copies.
+          used=$(du -sk "$spool" | awk '{print $1}')
+          free=$(df -Pk "$spool" | awk 'END {print $4}')
+          if [ "$used" -ge 2097152 ] || [ "$free" -lt 10485760 ]; then
+            echo LOCAL_CAPTURE_CAPACITY_GUARD
+            exit 1
+          fi
+          exec /usr/bin/python3 /opt/smarbiz-backup/agent-pq.py --config /opt/smarbiz-backup/config.json
+          LOCAL
+          cat > "$tmp/smarbiz-local-capture.service" <<'UNIT'
+          [Unit]
+          Description=Smarbiz encrypted local database capture only
+          After=docker.service postgresql.service
+          [Service]
+          Type=oneshot
+          User=root
+          UMask=0077
+          ExecStart=/bin/sh /opt/smarbiz-backup/local-capture.sh
+          Nice=10
+          IOSchedulingClass=best-effort
+          IOSchedulingPriority=7
+          TimeoutStartSec=3h45min
+          PrivateTmp=true
+          NoNewPrivileges=true
+          UNIT
+          cat > "$tmp/smarbiz-local-capture.timer" <<'TIMER'
+          [Unit]
+          Description=Smarbiz local backup every four hours UTC
+          [Timer]
+          OnCalendar=*-*-* 00/4:00:00 UTC
+          Persistent=true
+          RandomizedDelaySec=120
+          AccuracySec=30s
+          [Install]
+          WantedBy=timers.target
+          TIMER
+          /bin/sh -n "$tmp/local-capture.sh"
+          systemd-analyze calendar '*-*-* 00/4:00:00 UTC' >/dev/null
+          for f in smarbiz-local-capture.service smarbiz-local-capture.timer; do
+            dest="/etc/systemd/system/$f"
+            if [ -e "$dest" ] || [ -L "$dest" ]; then
+              test ! -L "$dest"
+              cmp -s "$tmp/$f" "$dest"
+            else
+              install -m 0644 "$tmp/$f" "$dest"
+            fi
+          done
+          dest="$stage/local-capture.sh"
+          if [ -e "$dest" ] || [ -L "$dest" ]; then
+            test ! -L "$dest"
+            cmp -s "$tmp/local-capture.sh" "$dest"
+          else
+            install -m 0600 "$tmp/local-capture.sh" "$dest"
+          fi
+          systemctl daemon-reload
+          systemctl enable --now smarbiz-local-capture.timer
+          systemctl is-active --quiet smarbiz-local-capture.timer
+          systemctl is-enabled --quiet smarbiz-local-capture.timer
+          systemctl list-timers --all smarbiz-local-capture.timer --no-pager
+          echo LOCAL_FOUR_HOUR_TIMER_ACTIVE_NO_EXTERNAL_DATA_TRANSFER
+          REMOTE
