@@ -1,0 +1,46 @@
+name: Smarbiz priority backup inventory (read only)
+on:
+  push:
+    branches: [ops/smarbiz-priority-backup-audit-20261211]
+    paths: [.github/workflows/ops-smarbiz-priority-backup-audit.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Read-only primary host inventory using established SSH access
+        env:
+          PRIMARY_HOST: ${{ secrets.STRATO_HOST }}
+          PRIMARY_KEY: ${{ secrets.STRATO_SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$PRIMARY_HOST"
+          test -n "$PRIMARY_KEY"
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          chmod 600 "$key"
+          printf '%s\n' "$PRIMARY_KEY" > "$key"
+          ssh -i "$key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 root@"$PRIMARY_HOST" 'bash -se' <<'REMOTE'
+          set -eu
+          echo BACKUP_INVENTORY_BEGIN
+          df -hP /
+          echo DATABASE_AND_APP_SERVICES
+          systemctl list-units --type=service --state=running --no-legend --no-pager | awk '{print $1}' | grep -Ei 'postgres|mysql|mariadb|redis|mongo|aesthetic|esthetic|classy|aplus|book|docker|caddy' || true
+          echo CONTAINERS
+          docker ps --format '{{.Names}} {{.Image}}' 2>/dev/null || true
+          echo PROJECT_DIRECTORIES
+          for dir in /opt/aplussolution /opt/aesthetic-book /opt/a_esthetic /opt/a-esthetic /opt/classypilates /srv/aesthetic; do
+            if [ -d "$dir" ]; then
+              printf '%s present\n' "$dir"
+              find "$dir" -maxdepth 3 -xdev -type f \( -name '*.sqlite3' -o -name '*.sqlite' -o -name '*.db' \) -not -path '*/venv/*' -not -path '*/.venv/*' -printf '%p %s bytes\n' | head -n 25 || true
+            fi
+          done
+          echo CLIENTS
+          for bin in age pg_dump mysqldump mariadb-dump sqlite3; do
+            if command -v "$bin" >/dev/null; then echo "$bin available"; fi
+          done
+          echo BACKUP_INVENTORY_END
+          REMOTE
