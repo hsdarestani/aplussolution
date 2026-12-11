@@ -1,0 +1,42 @@
+name: Smarbiz encrypted delivery preflight
+on:
+  push:
+    branches: [ops/smarbiz-priority-backup-audit-20261211]
+    paths: [.github/workflows/ops-smarbiz-delivery-preflight.yml]
+permissions: {}
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check backup prerequisites on the verified host
+        env:
+          PRIMARY_HOST: ${{ secrets.STRATO_HOST }}
+          PRIMARY_KEY: ${{ secrets.STRATO_SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$PRIMARY_HOST"
+          test -n "$PRIMARY_KEY"
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          chmod 600 "$key"
+          printf '%s\n' "$PRIMARY_KEY" > "$key"
+          ssh -i "$key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 root@"$PRIMARY_HOST" 'bash -se' <<'REMOTE'
+          set -eu
+          test "$(id -u)" = 0
+          test "$(stat -c '%u:%a' /opt/smarbiz-backup /var/lib/smarbiz-backup | sort -u)" = 0:700
+          systemctl is-active --quiet smarbiz-local-capture.timer
+          test -x /opt/smarbiz-backup/age-v1.4.0
+          test -f /opt/smarbiz-backup/telegram_delivery.py
+          systemctl --version | awk 'NR == 1 {print "SYSTEMD_VERSION=" $2; if ($2 < 249) exit 1}'
+          python3 - <<'PY'
+          from pathlib import Path
+          import time
+          spool = Path("/var/lib/smarbiz-backup")
+          archives = [f for f in spool.glob("solution-production_*.dump.age") if not f.is_symlink() and f.is_file() and time.time() - f.stat().st_mtime < 21600]
+          assert archives, "Missing recent local ciphertext"
+          with max(archives).open("rb") as f:
+              assert f.readline(32) == b"age-encryption.org/v1\n" and f.read(len(b"-> mlkem768x25519 ")) == b"-> mlkem768x25519 "
+          print("LOCAL_CAPTURE_AND_PQ_ARCHIVE_READY")
+          PY
+          REMOTE
