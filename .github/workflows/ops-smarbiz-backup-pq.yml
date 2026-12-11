@@ -1,0 +1,53 @@
+name: Stage isolated post-quantum age
+on:
+  push:
+    branches: [ops/smarbiz-priority-backup-audit-20261211]
+    paths: [.github/workflows/ops-smarbiz-backup-pq.yml]
+permissions:
+  contents: read
+jobs:
+  stage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify release digest and test isolated encryption
+        env:
+          PRIMARY_HOST: ${{ secrets.STRATO_HOST }}
+          PRIMARY_KEY: ${{ secrets.STRATO_SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$PRIMARY_HOST"
+          test -n "$PRIMARY_KEY"
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          chmod 600 "$key"
+          printf '%s\n' "$PRIMARY_KEY" > "$key"
+          ssh -i "$key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 root@"$PRIMARY_HOST" 'bash -se' <<'REMOTE'
+          set -eu
+          test "$(id -u)" = 0
+          test "$(uname -m)" = x86_64
+          umask 077
+          stage=/opt/smarbiz-backup
+          test -d "$stage"
+          test ! -L "$stage"
+          test "$(stat -c '%u:%a' "$stage")" = 0:700
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          curl -fsSL --proto '=https' --max-time 120 'https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-linux-amd64.tar.gz' -o "$tmp/age.tar.gz"
+          printf '%s  %s\n' '63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd' "$tmp/age.tar.gz" | sha256sum -c -
+          tar -xzf "$tmp/age.tar.gz" -C "$tmp" age/age age/age-keygen
+          "$tmp/age/age" --version
+          "$tmp/age/age-keygen" -o "$tmp/test.key" 2>/dev/null
+          recipient=$("$tmp/age/age-keygen" -y "$tmp/test.key")
+          case "$recipient" in age1pq1*) ;; *) exit 1 ;; esac
+          printf '%s' 'synthetic-only' | "$tmp/age/age" -r "$recipient" -o "$tmp/test.age"
+          test "$("$tmp/age/age" -d -i "$tmp/test.key" "$tmp/test.age")" = synthetic-only
+          if [ -e "$stage/age-v1.4.0" ]; then
+            test ! -L "$stage/age-v1.4.0"
+            cmp -s "$tmp/age/age" "$stage/age-v1.4.0"
+          else
+            install -m 0700 "$tmp/age/age" "$stage/age-v1.4.0"
+          fi
+          echo PQ_AGE_READY_SYNTHETIC_ROUNDTRIP_PASS
+          echo SYSTEM_AGE_UNCHANGED_NO_TIMER_NO_DATABASE_READ
+          REMOTE
