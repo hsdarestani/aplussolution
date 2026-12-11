@@ -1,0 +1,204 @@
+name: Stage disabled Smarbiz backup agent
+on:
+  push:
+    branches: [ops/smarbiz-priority-backup-audit-20261211]
+    paths: [.github/workflows/ops-smarbiz-backup-stage.yml]
+permissions:
+  contents: read
+jobs:
+  stage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Stage code only
+        env:
+          PRIMARY_HOST: ${{ secrets.STRATO_HOST }}
+          PRIMARY_KEY: ${{ secrets.STRATO_SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$PRIMARY_HOST"
+          test -n "$PRIMARY_KEY"
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          chmod 600 "$key"
+          printf '%s\n' "$PRIMARY_KEY" > "$key"
+          ssh -i "$key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 root@"$PRIMARY_HOST" 'bash -se' <<'REMOTE'
+          set -eu
+          test "$(id -u)" = 0 || { echo ROOT_REQUIRED_FOR_STAGE; exit 1; }
+          umask 077
+          stage=/opt/smarbiz-backup
+          if [ -L "$stage" ]; then echo UNSAFE_PATH; exit 1; fi
+          if [ -e "$stage" ]; then
+            test -d "$stage"
+            test "$(stat -c '%u' "$stage")" = 0
+            test "$(stat -c '%a' "$stage")" = 700
+          else
+            install -d -m 0700 "$stage"
+          fi
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          cat > "$tmp/agent.py" <<'AGENT_SOURCE'
+          #!/usr/bin/env python3
+          """Local encrypted database capture; no network upload."""
+          import argparse
+          import datetime as dt
+          import fcntl
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import shutil
+          import sqlite3
+          import subprocess
+          import sys
+          import tempfile
+          
+          NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}")
+          def valid_name(value):
+              if not isinstance(value, str) or not NAME.fullmatch(value):
+                  raise ValueError("invalid target name")
+              return value
+          
+          def run(args, output=None):
+              if output is None:
+                  subprocess.run(args, check=True, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL, timeout=10800)
+              else:
+                  with open(output, "wb") as stream:
+                      subprocess.run(args, check=True, stdout=stream,
+                                     stderr=subprocess.DEVNULL, timeout=10800)
+          
+          def dump(target, dest):
+              engine = target["engine"]
+              if engine == "postgresql":
+                  service = valid_name(target["service"])
+                  run(["pg_dump", "--no-password", "--format=custom",
+                       "--dbname=service=" + service], dest)
+                  run(["pg_restore", "--list", str(dest)])
+              elif engine == "postgresql_docker":
+                  container = valid_name(target["container"])
+                  # Exact allowlisted container; credentials remain inside it.
+                  run(["docker", "exec", container, "sh", "-ec",
+                       'exec pg_dump --no-password --format=custom --username="$POSTGRES_USER" --dbname="$POSTGRES_DB"'], dest)
+                  with dest.open("rb") as stream:
+                      subprocess.run(["docker", "exec", "-i", container, "pg_restore", "--list"],
+                                     stdin=stream, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL, check=True, timeout=300)
+              elif engine == "postgresql_local_peer":
+                  db = valid_name(target["database"])
+                  run(["runuser", "-u", "postgres", "--", "pg_dump", "--no-password",
+                       "--format=custom", "--dbname=" + db], dest)
+                  run(["pg_restore", "--list", str(dest)])
+              elif engine == "mysql":
+                  db = valid_name(target["database"])
+                  opts = Path(target["defaults_file"])
+                  if not opts.is_absolute() or opts.stat().st_mode & 0o077:
+                      raise ValueError("unsafe MySQL option file")
+                  run(["mysqldump", "--defaults-extra-file=" + str(opts),
+                       "--single-transaction", "--quick", "--routines", "--events",
+                       "--triggers", "--databases", db], dest)
+              elif engine == "sqlite":
+                  src = Path(target["path"]).resolve(strict=True)
+                  with sqlite3.connect(src.as_uri() + "?mode=ro", uri=True) as db:
+                      with sqlite3.connect(dest) as out:
+                          db.backup(out, pages=128, sleep=0.1)
+                          if out.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+                              raise RuntimeError("SQLite integrity check failed")
+              else:
+                  raise ValueError("unsupported database engine")
+              if dest.stat().st_size == 0:
+                  raise RuntimeError("empty dump")
+          
+          def capture(config):
+              os.umask(0o077)
+              spool = Path(config["spool"])
+              if not spool.is_absolute():
+                  raise ValueError("spool must be absolute")
+              spool.mkdir(mode=0o700, parents=True, exist_ok=True)
+              if spool.is_symlink() or spool.stat().st_mode & 0o077:
+                  raise ValueError("spool permissions are unsafe")
+              recipient = config["recipient"]
+              if not re.fullmatch(r"age1[a-z0-9]{58}", recipient):
+                  raise ValueError("configure a real age public recipient")
+              targets = config["targets"]
+              names = [valid_name(t["name"]) for t in targets]
+              if not names or len(set(names)) != len(names):
+                  raise ValueError("no targets or duplicate targets")
+              min_free = int(config.get("min_free_bytes", 1073741824))
+              if min_free < 0:
+                  raise ValueError("invalid disk threshold")
+              failures = 0
+              with open(spool / ".lock", "a") as lock:
+                  fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                  for target in targets:
+                      name = target["name"]
+                      try:
+                          if shutil.disk_usage(spool).free < min_free:
+                              raise RuntimeError("insufficient free disk")
+                          timestamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+                          final = spool / (name + "_" + timestamp + ".dump.age")
+                          with tempfile.TemporaryDirectory(prefix=".capture-", dir=spool) as work:
+                              raw = Path(work) / "database.dump"
+                              encrypted = Path(work) / "database.dump.age"
+                              dump(target, raw)
+                              run(["age", "-r", recipient, "-o", str(encrypted), str(raw)])
+                              if encrypted.stat().st_size == 0:
+                                  raise RuntimeError("empty encrypted file")
+                              with encrypted.open("rb") as stream:
+                                  os.fsync(stream.fileno())
+                              os.replace(encrypted, final)
+                              directory = os.open(spool, os.O_RDONLY | os.O_DIRECTORY)
+                              try:
+                                  os.fsync(directory)
+                              finally:
+                                  os.close(directory)
+                          print(name + ": encrypted local capture OK", flush=True)
+                      except Exception:
+                          failures += 1
+                          print(name + ": capture FAILED; inspect locally", file=sys.stderr, flush=True)
+              return 1 if failures else 0
+          
+          def main():
+              parser = argparse.ArgumentParser()
+              parser.add_argument("--config", required=True)
+              args = parser.parse_args()
+              try:
+                  path = Path(args.config)
+                  if path.stat().st_mode & 0o077:
+                      raise ValueError("config must be private")
+                  return capture(json.loads(path.read_text()))
+              except Exception:
+                  print("Backup agent failed: check configuration, lock and permissions locally", file=sys.stderr)
+                  return 1
+          
+          if __name__ == "__main__":
+              sys.exit(main())
+          AGENT_SOURCE
+          cat > "$tmp/config.candidate.json" <<'CANDIDATE'
+          {
+            "spool": "/var/lib/smarbiz-backup",
+            "recipient": "REPLACE_WITH_OWNER_PUBLIC_RECIPIENT",
+            "min_free_bytes": 2147483648,
+            "targets": [
+              {
+                "name": "solution-production",
+                "engine": "postgresql_docker",
+                "container": "aplussolution-db-1"
+              }
+            ]
+          }
+          CANDIDATE
+          python3 -m py_compile "$tmp/agent.py"
+          for file in agent.py config.candidate.json; do
+            if [ -e "$stage/$file" ] || [ -L "$stage/$file" ]; then
+              test ! -L "$stage/$file"
+              cmp -s "$tmp/$file" "$stage/$file" || { echo EXISTING_FILE_DIFFERS; exit 1; }
+            else
+              install -m 0600 "$tmp/$file" "$stage/$file"
+            fi
+          done
+          echo AGENT_STAGED_DISABLED
+          echo SOURCE_REVISION_70fec0c2ff2b8c712bd3738c2c36f7e3add739e5
+          if command -v age >/dev/null; then echo AGE_PRESENT; else echo AGE_MISSING; fi
+          echo NO_TIMER_ENABLED_NO_DATABASE_READ_NO_UPLOAD
+          REMOTE
