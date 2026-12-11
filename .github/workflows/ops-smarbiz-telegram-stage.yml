@@ -1,0 +1,317 @@
+name: Stage Telegram backup scheduler
+on:
+  push:
+    branches: [ops/smarbiz-priority-backup-audit-20261211]
+    paths: [.github/workflows/ops-smarbiz-telegram-stage.yml]
+permissions:
+  contents: read
+jobs:
+  stage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Stage disabled timer and one-time host public key
+        env:
+          PRIMARY_HOST: ${{ secrets.STRATO_HOST }}
+          PRIMARY_KEY: ${{ secrets.STRATO_SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$PRIMARY_HOST"
+          test -n "$PRIMARY_KEY"
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          chmod 600 "$key"
+          printf '%s\n' "$PRIMARY_KEY" > "$key"
+          ssh -i "$key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 root@"$PRIMARY_HOST" 'bash -se' <<'REMOTE'
+          set -eu
+          test "$(id -u)" = 0
+          umask 077
+          stage=/opt/smarbiz-backup
+          test ! -L "$stage"
+          test "$(stat -c '%u:%a' "$stage")" = 0:700
+          test -x "$stage/age-v1.4.0"
+          test -f "$stage/agent-pq.py"
+          test "$(stat -c '%u:%a' /var/lib/smarbiz-backup)" = 0:700
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          cat > "$tmp/telegram_delivery.py" <<'DELIVERY'
+          #!/usr/bin/env python3
+          """Deliver encrypted local archives only. At-least-once delivery with durable part receipts."""
+          import argparse
+          import hashlib
+          import http.client
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import ssl
+          import stat
+          import tempfile
+          import time
+          import uuid
+          import fcntl
+          
+          PART_SIZE = 45 * 1024 * 1024
+          TOKEN = re.compile(r"[0-9]+:[A-Za-z0-9_-]+")
+          ARCHIVE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*\.dump\.age")
+          
+          def atomic_json(path, data):
+              fd, tmp = tempfile.mkstemp(prefix=".receipt-", dir=path.parent)
+              try:
+                  with os.fdopen(fd, "w") as f:
+                      json.dump(data, f, sort_keys=True)
+                      f.flush()
+                      os.fsync(f.fileno())
+                  os.replace(tmp, path)
+                  fd = os.open(path.parent, os.O_DIRECTORY)
+                  try:
+                      os.fsync(fd)
+                  finally:
+                      os.close(fd)
+              finally:
+                  if os.path.exists(tmp):
+                      os.unlink(tmp)
+          
+          def sha256(data):
+              return hashlib.sha256(data).hexdigest()
+          
+          def send(token, chat, name, data):
+              # Secrets are never printed or placed on a command line.
+              boundary = uuid.uuid4().hex
+              pre = (
+                  f"--{boundary}\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n{chat}\r\n"
+                  f"--{boundary}\r\nContent-Disposition: form-data; name=\"document\"; filename=\"{name}\"\r\n"
+                  "Content-Type: application/octet-stream\r\n\r\n"
+              ).encode()
+              post = f"\r\n--{boundary}--\r\n".encode()
+              for attempt in range(3):
+                  conn = http.client.HTTPSConnection("api.telegram.org", timeout=90, context=ssl.create_default_context())
+                  try:
+                      conn.putrequest("POST", "/bot" + token + "/sendDocument")
+                      conn.putheader("Content-Type", "multipart/form-data; boundary=" + boundary)
+                      conn.putheader("Content-Length", str(len(pre)+len(data)+len(post)))
+                      conn.endheaders()
+                      conn.send(pre)
+                      conn.send(data)
+                      conn.send(post)
+                      response = conn.getresponse()
+                      result = json.loads(response.read(1024 * 1024))
+                      if response.status == 200 and result.get("ok") is True:
+                          message = result["result"]
+                          if str(message["chat"]["id"]) != chat:
+                              raise RuntimeError("destination mismatch")
+                          doc = message["document"]
+                          if doc.get("file_size") != len(data):
+                              raise RuntimeError("delivery size mismatch")
+                          return {"message_id": message["message_id"], "size": len(data)}
+                      if response.status not in (429, 500, 502, 503, 504):
+                          raise ValueError("Telegram rejected delivery")
+                      delay = min(60, max(2, int(result.get("parameters", {}).get("retry_after", 2**attempt))))
+                  except (OSError, http.client.HTTPException, json.JSONDecodeError):
+                      delay = 2 ** (attempt + 1)
+                  finally:
+                      conn.close()
+                  if attempt < 2:
+                      time.sleep(delay)
+              raise RuntimeError("Telegram delivery not confirmed")
+          
+          def deliver_archive(path, receipts, token, chat, sender=send):
+              if path.is_symlink() or not path.is_file() or not ARCHIVE.fullmatch(path.name):
+                  raise ValueError("invalid encrypted archive")
+              with path.open("rb") as f:
+                  if f.read(len(b"age-encryption.org/v1\n")) != b"age-encryption.org/v1\n":
+                      raise ValueError("invalid age ciphertext header")
+              size = path.stat().st_size
+              count = (size + PART_SIZE - 1) // PART_SIZE
+              if not count:
+                  raise ValueError("empty archive")
+              record = receipts / (path.name + ".json")
+              state = json.loads(record.read_text()) if record.exists() else {
+                  "filename": path.name, "size": size, "parts": [], "complete": False}
+              if state["size"] != size or state["filename"] != path.name:
+                  raise ValueError("archive changed")
+              digest = hashlib.sha256()
+              with path.open("rb") as stream:
+                  for index in range(count):
+                      data = stream.read(PART_SIZE)
+                      digest.update(data)
+                      name = path.name if count == 1 else f"{path.name}.part{index+1:06d}-of-{count:06d}"
+                      entry = {"filename": name, "sha256": sha256(data), "size": len(data)}
+                      if index < len(state["parts"]):
+                          old = state["parts"][index]
+                          if any(old[k] != entry[k] for k in entry):
+                              raise ValueError("archive part changed")
+                          continue
+                      entry.update(sender(token, chat, name, data))
+                      state["parts"].append(entry)
+                      atomic_json(record, state)
+              full_hash = digest.hexdigest()
+              if state["complete"]:
+                  if state.get("sha256") != full_hash or len(state["parts"]) != count:
+                      raise ValueError("complete receipt mismatch")
+                  return
+              manifest = {"filename": path.name, "sha256": full_hash, "size": size, "parts": state["parts"],
+                          "restore": "Download all parts in order; concatenate binary parts if split; verify SHA-256; decrypt using offline age identity."}
+              data = (json.dumps(manifest, indent=2) + "\n").encode()
+              state["manifest_receipt"] = sender(token, chat, path.name + ".manifest.json", data)
+              state["sha256"] = full_hash
+              state["complete"] = True
+              atomic_json(record, state)
+          
+          def main():
+              os.umask(0o077)
+              p = argparse.ArgumentParser()
+              p.add_argument("--spool", required=True)
+              p.add_argument("--credentials", required=True)
+              args = p.parse_args()
+              cred = Path(args.credentials)
+              spool = Path(args.spool)
+              for path in (cred, spool):
+                  if path.is_symlink() or path.stat().st_uid != os.getuid() or stat.S_IMODE(path.stat().st_mode) & 0o077:
+                      raise ValueError("unsafe private path")
+              c = json.loads(cred.read_text())
+              token, chat = c["token"], str(c["chat_id"])
+              if not TOKEN.fullmatch(token) or not re.fullmatch(r"-100[0-9]+", chat):
+                  raise ValueError("invalid Telegram credentials")
+              receipts = spool / "receipts"
+              receipts.mkdir(mode=0o700, exist_ok=True)
+              if receipts.is_symlink() or receipts.stat().st_uid != os.getuid() or receipts.stat().st_mode & 0o077:
+                  raise ValueError("unsafe receipt directory")
+              errors = 0
+              with (spool / ".delivery.lock").open("a") as lock:
+                  fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                  for archive in sorted(spool.glob("*.dump.age")):
+                      try:
+                          deliver_archive(archive, receipts, token, chat)
+                          print(archive.name + ": Telegram receipt confirmed", flush=True)
+                      except Exception:
+                          errors += 1
+                          print(archive.name + ": delivery FAILED; encrypted local file retained", flush=True)
+              return 1 if errors else 0
+          
+          if __name__ == "__main__":
+              try:
+                  raise SystemExit(main())
+              except Exception:
+                  print("Telegram delivery failed; inspect local configuration.", flush=True)
+                  raise SystemExit(1)
+          DELIVERY
+          cat > "$tmp/cycle.py" <<'CYCLE'
+          #!/usr/bin/env python3
+          """Run capture and delivery under a host-wide cycle lock; preserve local archives."""
+          import fcntl
+          import os
+          from pathlib import Path
+          import subprocess
+          import sys
+          import json
+          import hashlib
+          import time
+          
+          root = Path("/opt/smarbiz-backup")
+          spool = Path("/var/lib/smarbiz-backup")
+          os.umask(0o077)
+          
+          def prune_confirmed():
+              # Keep local recovery copies for at least 30 days. Never delete unacknowledged files.
+              cutoff = time.time() - 30 * 86400
+              for p in spool.glob("*.dump.age"):
+                  if p.is_symlink() or p.stat().st_mtime >= cutoff:
+                      continue
+                  receipt = spool / "receipts" / (p.name + ".json")
+                  if not receipt.is_file() or receipt.is_symlink():
+                      continue
+                  try:
+                      state = json.loads(receipt.read_text())
+                      if not state["complete"] or state["size"] != p.stat().st_size or not state["manifest_receipt"]:
+                          continue
+                      with p.open("rb") as f:
+                          h = hashlib.sha256()
+                          for block in iter(lambda: f.read(1024 * 1024), b""):
+                              h.update(block)
+                          digest = h.hexdigest()
+                      if digest != state["sha256"]:
+                          continue
+                      p.unlink()
+                      print(p.name + ": aged local copy removed after verified delivery receipt", flush=True)
+                  except Exception:
+                      print("Local retention check failed; archive retained", flush=True)
+          
+          def main():
+              if not (root / "telegram.json").is_file():
+                  print("Telegram credential missing: refusing activation", flush=True)
+                  return 1
+              with (spool / ".cycle.lock").open("a") as lock:
+                  fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                  capture = subprocess.run([sys.executable, str(root/"agent-pq.py"), "--config", str(root/"config.json")]).returncode
+                  delivery = subprocess.run([sys.executable, str(root/"telegram_delivery.py"), "--spool", str(spool), "--credentials", str(root/"telegram.json")]).returncode
+                  if capture == 0 and delivery == 0:
+                      prune_confirmed()
+                  return int(capture != 0 or delivery != 0)
+          if __name__ == "__main__":
+              sys.exit(main())
+          CYCLE
+          cat > "$tmp/config.json" <<'CONFIG'
+          {
+            "spool": "/var/lib/smarbiz-backup",
+            "recipient": "age1pq1mun2nd7zfwkeyss22xt9r7zs6ymclz73gnhuceuqnf7nxvcy6amur6cm9jqnjfvcay86sapl7gtu7f0pscd398hkzyz5tuafnxxxcg0kc7ck5ytt8y9df7fpj8qc7qrq549nsnpgajdvdqwxw6em236yyncxtjye3qy4vuctljkpuw3xj2xscdnmlzcqkgeqdrfym82hp4dntsrakcfksvazmrt2m7dy27pqjhffkzaz52sk6a2pznrvhj93wm3lktqzfc62xpukr7dfzpn6982nysys0ecymgctklc54783fv392eqaagmkq9yp6te69huwdpcdcedpxmq3ze7fc08ct6lsr5zn5y842jn3smftdx6hncpwrxqdmslcs2rs0esrz79ee33qhp54srz34rrmcx487tazhlejk9jd0g6kjxx2hyzyhn8fy4ys3ykwudzxhpg9pz53ltygg85lerwt8fqngv50qw2pp9zrq7sa82fas7l56gwd7gjkqxjjgt283x3y6zn0gycgs64s54jk9g5fchfrgnzmkq6l8vqn8tjxjl95vs2ck23qdwa0ukvz57u60pf6y8qgkdd48j7pwytg3jv4v8uv5jvmhgh2ndjf0ayeu3rjjxtf3th0psuh3pewp6ympev4dp3nsdphnrqc2w52x3cr3th68mrsdxm0k6xfgvgc7pn665mryvd7p37uhzhy0x4ary5k08zjy0f8w0lzzxuzwyxydcjx2z0rfu462z98chpsvlpu3hfu4cz49akcn2gu54qegd6r753z4tupvtdswvc48xfek363ufz2ct66pf5agnwhqkx3kufhvpcpzclpqnadwa2sfv0s6jeakgw98ywvjlfaxq5p0d7khzscvd5t2vmeh0h69rdj792kkkecscah49h68afuy0cy2smkhrzu9y9grzqzxgdnq4n0y9kg3ys4zl9yva5u2jphzargtfq7lu3jpujnvrcc59vgjljvqmzvh4netjrzypfkxshjxadmwl9plwtvp4era48e07tyc70y5guuhcfarmcjlxqptges5ae3xyr37gfrt4rvj0xx55dwtx6wvj377xw0khgcgasjwlhdhstpldj36g3cuyrve2s2tlufkzttwyrcmdft8dpgdguk4e8h3x6lmv9uqan3uzmxnukhp5fe9ptyz98xpukzlx95s08n4f9f2x880zhkw79yka2y6vlfy36g5kh85axf0yx2fhdy3f08dr8d5c2g6j40vp6k7yugk0knhk36qvl5wcsjexprqjy5a6kffn90ya5mwcjt6d2qne34z6l2k8ckxnuvqpy9xxraqqveqsts8z3expgrapustt99y79479e5zn75rqz30v7ae3z35gdrx74c45xlwkvgmfer7wustjem477kxupgy5x8scq55sms9vyupr66zzngw2z8ngpg7s58y7g4f8h5rlr4f3s6ezmrh22su8ppxmcedt86gaevldj22a4nj07vr7fstgln4jl7vxh2x77v57nuun83ncuajm9fw3h77np234cgnmvetk2qzvajyfrpf6ax772sf045rm5ztvlukyml92zvjtv8tskg23fftgkk6qp5u3a0p7uts774wcdsk4jyx2lj89gyncezeua3n02ghjmu638sk2ugquqytm2p5j9svevmtyf2kpp2j432gkhynaggv7j3np3ukvzu73y3t8d693fqcckx5jzj576w369ru3p9w2y0zz2fs5203c97h9arty0m2jhtkazw2lq99xdxyz796whpg9vk4wvruzvqtq9allgm9qnmrkcdv28y2ywh6l4h2dpdghr5un0wyxd8zepy929ua6wuhdqdc5mfvv8we382hvax9hjtzw9n847q5vgpqmau29l5tk5ut8q86tcfr78k0zqqy05q2vzxu9yh",
+            "age_binary": "/opt/smarbiz-backup/age-v1.4.0",
+            "min_free_bytes": 2147483648,
+            "targets": [
+              {
+                "name": "solution-production",
+                "engine": "postgresql_docker",
+                "container": "aplussolution-db-1"
+              }
+            ]
+          }
+          CONFIG
+          cat > "$tmp/smarbiz-backup.service" <<'UNIT'
+          [Unit]
+          Description=Smarbiz encrypted database capture and Telegram delivery
+          After=network-online.target docker.service postgresql.service
+          Wants=network-online.target
+          [Service]
+          Type=oneshot
+          User=root
+          UMask=0077
+          ExecStart=/usr/bin/python3 /opt/smarbiz-backup/cycle.py
+          Nice=10
+          IOSchedulingClass=best-effort
+          IOSchedulingPriority=7
+          TimeoutStartSec=3h45min
+          PrivateTmp=true
+          NoNewPrivileges=true
+          UNIT
+          cat > "$tmp/smarbiz-backup.timer" <<'TIMER'
+          [Unit]
+          Description=Smarbiz database backup every four hours UTC
+          [Timer]
+          OnCalendar=*-*-* 00/4:00:00 UTC
+          Persistent=true
+          RandomizedDelaySec=120
+          AccuracySec=30s
+          [Install]
+          WantedBy=timers.target
+          TIMER
+          python3 -m py_compile "$tmp/telegram_delivery.py" "$tmp/cycle.py"
+          systemd-analyze calendar '*-*-* 00/4:00:00 UTC' >/dev/null
+          for file in telegram_delivery.py cycle.py config.json smarbiz-backup.service smarbiz-backup.timer; do
+            if [ -e "$stage/$file" ] || [ -L "$stage/$file" ]; then
+              test ! -L "$stage/$file"
+              cmp -s "$tmp/$file" "$stage/$file" || { echo STAGED_FILE_DIFFERS; exit 1; }
+            else
+              install -m 0600 "$tmp/$file" "$stage/$file"
+            fi
+          done
+          key="$stage/telegram-provision.agekey"
+          if [ ! -e "$key" ]; then
+            test ! -L "$key"
+            age-keygen -o "$key" >/dev/null 2>&1
+          fi
+          test ! -L "$key"
+          test "$(stat -c '%u:%a' "$key")" = 0:600
+          printf 'HOST_PROVISION_PUBLIC='
+          age-keygen -y "$key"
+          echo TELEGRAM_SCHEDULER_STAGED_NOT_ENABLED
+          REMOTE
