@@ -1,0 +1,206 @@
+name: Smarbiz first local capture or metadata audit
+on:
+  push:
+    branches: [ops/smarbiz-priority-backup-audit-20261211]
+    paths: [.github/workflows/ops-smarbiz-first-local-capture.yml]
+permissions:
+  contents: read
+jobs:
+  stage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Perform one-time local capture or read-only metadata audit
+        env:
+          PRIMARY_HOST: ${{ secrets.STRATO_HOST }}
+          PRIMARY_KEY: ${{ secrets.STRATO_SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$PRIMARY_HOST"
+          test -n "$PRIMARY_KEY"
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          chmod 600 "$key"
+          printf '%s\n' "$PRIMARY_KEY" > "$key"
+          ssh -i "$key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 root@"$PRIMARY_HOST" 'bash -se' <<'REMOTE'
+          set -eu
+          test "$(id -u)" = 0
+          umask 077
+          stage=/opt/smarbiz-backup
+          test ! -L "$stage"
+          test "$(stat -c '%u:%a' "$stage")" = 0:700
+          test -x "$stage/age-v1.4.0"
+          test "$(docker inspect --format '{{.State.Running}}' aplussolution-db-1)" = true
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          cat > "$tmp/agent.py" <<'AGENT_SOURCE'
+          #!/usr/bin/env python3
+          """Local encrypted database capture; no network upload."""
+          import argparse
+          import datetime as dt
+          import fcntl
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import shutil
+          import sqlite3
+          import subprocess
+          import sys
+          import tempfile
+          
+          NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}")
+          def valid_name(value):
+              if not isinstance(value, str) or not NAME.fullmatch(value):
+                  raise ValueError("invalid target name")
+              return value
+          
+          def run(args, output=None):
+              if output is None:
+                  subprocess.run(args, check=True, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL, timeout=10800)
+              else:
+                  with open(output, "wb") as stream:
+                      subprocess.run(args, check=True, stdout=stream,
+                                     stderr=subprocess.DEVNULL, timeout=10800)
+          
+          def dump(target, dest):
+              engine = target["engine"]
+              if engine == "postgresql":
+                  service = valid_name(target["service"])
+                  run(["pg_dump", "--no-password", "--format=custom",
+                       "--dbname=service=" + service], dest)
+                  run(["pg_restore", "--list", str(dest)])
+              elif engine == "postgresql_docker":
+                  container = valid_name(target["container"])
+                  # Exact allowlisted container; credentials remain inside it.
+                  run(["docker", "exec", container, "sh", "-ec",
+                       'exec pg_dump --no-password --format=custom --username="$POSTGRES_USER" --dbname="$POSTGRES_DB"'], dest)
+                  with dest.open("rb") as stream:
+                      subprocess.run(["docker", "exec", "-i", container, "pg_restore", "--list"],
+                                     stdin=stream, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL, check=True, timeout=300)
+              elif engine == "postgresql_local_peer":
+                  db = valid_name(target["database"])
+                  run(["runuser", "-u", "postgres", "--", "pg_dump", "--no-password",
+                       "--format=custom", "--dbname=" + db], dest)
+                  run(["pg_restore", "--list", str(dest)])
+              elif engine == "mysql":
+                  db = valid_name(target["database"])
+                  opts = Path(target["defaults_file"])
+                  if not opts.is_absolute() or opts.stat().st_mode & 0o077:
+                      raise ValueError("unsafe MySQL option file")
+                  run(["mysqldump", "--defaults-extra-file=" + str(opts),
+                       "--single-transaction", "--quick", "--routines", "--events",
+                       "--triggers", "--databases", db], dest)
+              elif engine == "sqlite":
+                  src = Path(target["path"]).resolve(strict=True)
+                  with sqlite3.connect(src.as_uri() + "?mode=ro", uri=True) as db:
+                      with sqlite3.connect(dest) as out:
+                          db.backup(out, pages=128, sleep=0.1)
+                          if out.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+                              raise RuntimeError("SQLite integrity check failed")
+              else:
+                  raise ValueError("unsupported database engine")
+              if dest.stat().st_size == 0:
+                  raise RuntimeError("empty dump")
+          
+          def capture(config):
+              os.umask(0o077)
+              spool = Path(config["spool"])
+              if not spool.is_absolute():
+                  raise ValueError("spool must be absolute")
+              spool.mkdir(mode=0o700, parents=True, exist_ok=True)
+              if spool.is_symlink() or spool.stat().st_mode & 0o077:
+                  raise ValueError("spool permissions are unsafe")
+              recipient = config["recipient"]
+              if not isinstance(recipient, str) or not re.fullmatch(r"(?:age1[a-z0-9]{58}|age1pq1[a-z0-9]{100,4096})", recipient):
+                  raise ValueError("configure a real age public recipient")
+              age_bin = config.get("age_binary", "age")
+              # Let the installed age implementation validate the recipient before reading any database.
+              subprocess.run([age_bin, "-r", recipient], input=b"recipient preflight",
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=30)
+              targets = config["targets"]
+              names = [valid_name(t["name"]) for t in targets]
+              if not names or len(set(names)) != len(names):
+                  raise ValueError("no targets or duplicate targets")
+              min_free = int(config.get("min_free_bytes", 1073741824))
+              if min_free < 0:
+                  raise ValueError("invalid disk threshold")
+              failures = 0
+              with open(spool / ".lock", "a") as lock:
+                  fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                  for target in targets:
+                      name = target["name"]
+                      try:
+                          if shutil.disk_usage(spool).free < min_free:
+                              raise RuntimeError("insufficient free disk")
+                          timestamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+                          final = spool / (name + "_" + timestamp + ".dump.age")
+                          with tempfile.TemporaryDirectory(prefix=".capture-", dir=spool) as work:
+                              raw = Path(work) / "database.dump"
+                              encrypted = Path(work) / "database.dump.age"
+                              dump(target, raw)
+                              run([age_bin, "-r", recipient, "-o", str(encrypted), str(raw)])
+                              if encrypted.stat().st_size == 0:
+                                  raise RuntimeError("empty encrypted file")
+                              with encrypted.open("rb") as stream:
+                                  os.fsync(stream.fileno())
+                              os.replace(encrypted, final)
+                              directory = os.open(spool, os.O_RDONLY | os.O_DIRECTORY)
+                              try:
+                                  os.fsync(directory)
+                              finally:
+                                  os.close(directory)
+                          print(name + ": encrypted local capture OK", flush=True)
+                      except Exception:
+                          failures += 1
+                          print(name + ": capture FAILED; inspect locally", file=sys.stderr, flush=True)
+              return 1 if failures else 0
+          
+          def main():
+              parser = argparse.ArgumentParser()
+              parser.add_argument("--config", required=True)
+              args = parser.parse_args()
+              try:
+                  path = Path(args.config)
+                  if path.stat().st_mode & 0o077:
+                      raise ValueError("config must be private")
+                  return capture(json.loads(path.read_text()))
+              except Exception:
+                  print("Backup agent failed: check configuration, lock and permissions locally", file=sys.stderr)
+                  return 1
+          
+          if __name__ == "__main__":
+              sys.exit(main())
+          AGENT_SOURCE
+          cat > "$tmp/config.json" <<'CANDIDATE'
+          {
+            "spool": "/var/lib/smarbiz-backup",
+            "recipient": "age1pq1mun2nd7zfwkeyss22xt9r7zs6ymclz73gnhuceuqnf7nxvcy6amur6cm9jqnjfvcay86sapl7gtu7f0pscd398hkzyz5tuafnxxxcg0kc7ck5ytt8y9df7fpj8qc7qrq549nsnpgajdvdqwxw6em236yyncxtjye3qy4vuctljkpuw3xj2xscdnmlzcqkgeqdrfym82hp4dntsrakcfksvazmrt2m7dy27pqjhffkzaz52sk6a2pznrvhj93wm3lktqzfc62xpukr7dfzpn6982nysys0ecymgctklc54783fv392eqaagmkq9yp6te69huwdpcdcedpxmq3ze7fc08ct6lsr5zn5y842jn3smftdx6hncpwrxqdmslcs2rs0esrz79ee33qhp54srz34rrmcx487tazhlejk9jd0g6kjxx2hyzyhn8fy4ys3ykwudzxhpg9pz53ltygg85lerwt8fqngv50qw2pp9zrq7sa82fas7l56gwd7gjkqxjjgt283x3y6zn0gycgs64s54jk9g5fchfrgnzmkq6l8vqn8tjxjl95vs2ck23qdwa0ukvz57u60pf6y8qgkdd48j7pwytg3jv4v8uv5jvmhgh2ndjf0ayeu3rjjxtf3th0psuh3pewp6ympev4dp3nsdphnrqc2w52x3cr3th68mrsdxm0k6xfgvgc7pn665mryvd7p37uhzhy0x4ary5k08zjy0f8w0lzzxuzwyxydcjx2z0rfu462z98chpsvlpu3hfu4cz49akcn2gu54qegd6r753z4tupvtdswvc48xfek363ufz2ct66pf5agnwhqkx3kufhvpcpzclpqnadwa2sfv0s6jeakgw98ywvjlfaxq5p0d7khzscvd5t2vmeh0h69rdj792kkkecscah49h68afuy0cy2smkhrzu9y9grzqzxgdnq4n0y9kg3ys4zl9yva5u2jphzargtfq7lu3jpujnvrcc59vgjljvqmzvh4netjrzypfkxshjxadmwl9plwtvp4era48e07tyc70y5guuhcfarmcjlxqptges5ae3xyr37gfrt4rvj0xx55dwtx6wvj377xw0khgcgasjwlhdhstpldj36g3cuyrve2s2tlufkzttwyrcmdft8dpgdguk4e8h3x6lmv9uqan3uzmxnukhp5fe9ptyz98xpukzlx95s08n4f9f2x880zhkw79yka2y6vlfy36g5kh85axf0yx2fhdy3f08dr8d5c2g6j40vp6k7yugk0knhk36qvl5wcsjexprqjy5a6kffn90ya5mwcjt6d2qne34z6l2k8ckxnuvqpy9xxraqqveqsts8z3expgrapustt99y79479e5zn75rqz30v7ae3z35gdrx74c45xlwkvgmfer7wustjem477kxupgy5x8scq55sms9vyupr66zzngw2z8ngpg7s58y7g4f8h5rlr4f3s6ezmrh22su8ppxmcedt86gaevldj22a4nj07vr7fstgln4jl7vxh2x77v57nuun83ncuajm9fw3h77np234cgnmvetk2qzvajyfrpf6ax772sf045rm5ztvlukyml92zvjtv8tskg23fftgkk6qp5u3a0p7uts774wcdsk4jyx2lj89gyncezeua3n02ghjmu638sk2ugquqytm2p5j9svevmtyf2kpp2j432gkhynaggv7j3np3ukvzu73y3t8d693fqcckx5jzj576w369ru3p9w2y0zz2fs5203c97h9arty0m2jhtkazw2lq99xdxyz796whpg9vk4wvruzvqtq9allgm9qnmrkcdv28y2ywh6l4h2dpdghr5un0wyxd8zepy929ua6wuhdqdc5mfvv8we382hvax9hjtzw9n847q5vgpqmau29l5tk5ut8q86tcfr78k0zqqy05q2vzxu9yh",
+            "age_binary": "/opt/smarbiz-backup/age-v1.4.0",
+            "min_free_bytes": 2147483648,
+            "targets": [
+              {
+                "name": "solution-production",
+                "engine": "postgresql_docker",
+                "container": "aplussolution-db-1"
+              }
+            ]
+          }
+          CANDIDATE
+          python3 -m py_compile "$tmp/agent.py"
+          if [ -e "$stage/agent-pq.py" ]; then
+            test ! -L "$stage/agent-pq.py"
+            cmp -s "$tmp/agent.py" "$stage/agent-pq.py"
+          else
+            install -m 0600 "$tmp/agent.py" "$stage/agent-pq.py"
+          fi
+          test ! -L /var/lib/smarbiz-backup
+          install -d -m 0700 /var/lib/smarbiz-backup
+          test "$(stat -c '%u:%a' /var/lib/smarbiz-backup)" = 0:700
+          # This is a one-time local capture only. No timer or outbound transfer.
+          nice -n 10 ionice -c2 -n7 timeout 180 python3 "$stage/agent-pq.py" --config "$tmp/config.json"
+          find /var/lib/smarbiz-backup -maxdepth 1 -type f -name '*.dump.age' -printf 'LOCAL_ENCRYPTED_FILE %f %s bytes\n'
+          echo LOCAL_CAPTURE_ONLY_NO_UPLOAD_NO_TIMER
+          REMOTE
