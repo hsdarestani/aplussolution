@@ -1,0 +1,42 @@
+name: Install age backup prerequisite only
+on:
+  push:
+    branches: [ops/smarbiz-priority-backup-audit-20261211]
+    paths: [.github/workflows/ops-smarbiz-backup-age.yml]
+permissions:
+  contents: read
+jobs:
+  stage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Install single package without upgrades or timer
+        env:
+          PRIMARY_HOST: ${{ secrets.STRATO_HOST }}
+          PRIMARY_KEY: ${{ secrets.STRATO_SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$PRIMARY_HOST"
+          test -n "$PRIMARY_KEY"
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          chmod 600 "$key"
+          printf '%s\n' "$PRIMARY_KEY" > "$key"
+          ssh -i "$key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 root@"$PRIMARY_HOST" 'bash -se' <<'REMOTE'
+          set -eu
+          test "$(id -u)" = 0
+          test -f /opt/smarbiz-backup/agent.py
+          if command -v age >/dev/null && command -v age-keygen >/dev/null; then
+            age --version
+            echo AGE_READY
+            exit 0
+          fi
+          command -v apt-get >/dev/null || { echo PACKAGE_MANAGER_NOT_SUPPORTED; exit 1; }
+          export LC_ALL=C DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l
+          plan=$(apt-get -s install --no-install-recommends --no-upgrade age)
+          printf '%s\n' "$plan" | awk '/^Remv / {bad=1} /^Inst / {if ($2!="age" || $3 ~ /^\[/) bad=1} END {exit bad+0}' || { echo UNSAFE_PACKAGE_PLAN; exit 1; }
+          apt-get -y install --no-install-recommends --no-upgrade age
+          age --version
+          command -v age-keygen >/dev/null
+          echo AGE_READY_NO_TIMER_ENABLED
+          REMOTE
