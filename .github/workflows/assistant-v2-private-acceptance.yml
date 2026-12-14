@@ -4,7 +4,7 @@ on:
     branches: [codex/assistant-v2-private-acceptance]
     paths:
       - '.github/workflows/assistant-v2-private-acceptance.yml'
-      - 'ops/assistant-v2-acceptance/request.b64'
+      - 'ops/assistant-v2-acceptance/followup-request.b64'
 permissions:
   contents: read
 concurrency:
@@ -29,27 +29,27 @@ jobs:
           trap 'rm -f -- "$ssh_key"' EXIT
           ssh_options=(-i "$ssh_key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=12)
           target="root@$PRIMARY_HOST"
-          remote_dir=/root/.aplus-assistant-v2-acceptance-f9544832
-          if test ! -f ops/assistant-v2-acceptance/request.b64; then
+          remote_dir=/root/.aplus-assistant-v2-acceptance-f9544833
+          if test ! -f ops/assistant-v2-acceptance/followup-request.b64; then
             ssh "${ssh_options[@]}" "$target" 'bash -s' <<'REMOTE'
           set -euo pipefail
           umask 077
-          remote_dir=/root/.aplus-assistant-v2-acceptance-f9544832
+          remote_dir=/root/.aplus-assistant-v2-acceptance-f9544833
           mkdir -m 700 "$remote_dir"
           openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out "$remote_dir/receive.pem" 2>/dev/null
-          nohup bash -c 'sleep 1800; rm -f -- "$1/receive.pem" "$1/request.b64" "$1/recipient.pem"; rmdir -- "$1" 2>/dev/null || true' _ "$remote_dir" </dev/null >/dev/null 2>&1 &
+          nohup bash -c 'sleep 1800; rm -f -- "$1/receive.pem" "$1/followup-request.b64" "$1/recipient.pem"; rmdir -- "$1" 2>/dev/null || true' _ "$remote_dir" </dev/null >/dev/null 2>&1 &
           printf 'ACCEPTANCE_PUBLIC_KEY=%s\n' "$(openssl pkey -in "$remote_dir/receive.pem" -pubout | base64 -w0)"
           REMOTE
             exit 0
           fi
-          scp -q "${ssh_options[@]}" ops/assistant-v2-acceptance/request.b64 ops/assistant-v2-acceptance/recipient.pem "$target:$remote_dir/"
+          scp -q "${ssh_options[@]}" ops/assistant-v2-acceptance/followup-request.b64 ops/assistant-v2-acceptance/recipient.pem "$target:$remote_dir/"
           ssh "${ssh_options[@]}" "$target" 'bash -s' <<'REMOTE'
           set -euo pipefail
-          remote_dir=/root/.aplus-assistant-v2-acceptance-f9544832
-          trap 'rm -f -- "$remote_dir/receive.pem" "$remote_dir/request.b64" "$remote_dir/recipient.pem"; rmdir -- "$remote_dir" 2>/dev/null || true' EXIT
+          remote_dir=/root/.aplus-assistant-v2-acceptance-f9544833
+          trap 'rm -f -- "$remote_dir/receive.pem" "$remote_dir/followup-request.b64" "$remote_dir/recipient.pem"; rmdir -- "$remote_dir" 2>/dev/null || true' EXIT
           test -n "$(find "$remote_dir/receive.pem" -maxdepth 0 -type f -mmin -30 -print)"
-          request="$(base64 -d "$remote_dir/request.b64" | openssl pkeyutl -decrypt -inkey "$remote_dir/receive.pem" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 | base64 -w0)"
-          rm -f -- "$remote_dir/receive.pem" "$remote_dir/request.b64"
+          request="$(base64 -d "$remote_dir/followup-request.b64" | openssl pkeyutl -decrypt -inkey "$remote_dir/receive.pem" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 | base64 -w0)"
+          rm -f -- "$remote_dir/receive.pem" "$remote_dir/followup-request.b64"
           cd /opt/aplussolution
           output="$(
             docker compose exec -T -e ASSISTANT_ACCEPTANCE_REQUEST="$request" backend python manage.py shell 2>/dev/null <<'PY' |
@@ -107,7 +107,7 @@ jobs:
                       selected, answer = assistant.run(question)
                       history.append(SimpleNamespace(plan=selected, question=question, result=answer))
                       answers.append({'tool': selected.get('tool'), 'status': answer.get('status'),
-                                      'text': answer.get('answer'), 'found_months': answer.get('row_count')})
+                                      'text': answer.get('answer'), 'mode': answer.get('answer_mode'), 'found_months': answer.get('row_count')})
                   except Exception as exc:
                       answers.append({'status': type(exc).__name__})
               return {'status': 'reconciled', 'as_of': result['as_of'], 'assistant_enabled': config.enabled,
