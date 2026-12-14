@@ -1,0 +1,129 @@
+name: KI-Assistent encrypted read-only acceptance
+on:
+  push:
+    branches: [codex/assistant-v2-private-acceptance]
+    paths:
+      - '.github/workflows/assistant-v2-private-acceptance.yml'
+      - 'ops/assistant-v2-acceptance/request.b64'
+permissions:
+  contents: read
+concurrency:
+  group: aplus-assistant-v2-private-acceptance
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PRIMARY_HOST: ${{ secrets.STRATO_HOST }}
+      PRIVATE_KEY: ${{ secrets.STRATO_SSH_PRIVATE_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run scoped encrypted acceptance
+        run: |
+          set -euo pipefail
+          test -n "$PRIMARY_HOST" && test -n "$PRIVATE_KEY"
+          umask 077
+          ssh_key="$RUNNER_TEMP/assistant-acceptance.key"
+          printf '%s\n' "$PRIVATE_KEY" > "$ssh_key"
+          trap 'rm -f -- "$ssh_key"' EXIT
+          ssh_options=(-i "$ssh_key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=12)
+          target="root@$PRIMARY_HOST"
+          remote_dir=/root/.aplus-assistant-v2-acceptance-f9544832
+          if test ! -f ops/assistant-v2-acceptance/request.b64; then
+            ssh "${ssh_options[@]}" "$target" 'bash -s' <<'REMOTE'
+          set -euo pipefail
+          umask 077
+          remote_dir=/root/.aplus-assistant-v2-acceptance-f9544832
+          mkdir -m 700 "$remote_dir"
+          openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out "$remote_dir/receive.pem" 2>/dev/null
+          nohup bash -c 'sleep 1800; rm -f -- "$1/receive.pem" "$1/request.b64" "$1/recipient.pem"; rmdir -- "$1" 2>/dev/null || true' _ "$remote_dir" </dev/null >/dev/null 2>&1 &
+          printf 'ACCEPTANCE_PUBLIC_KEY=%s\n' "$(openssl pkey -in "$remote_dir/receive.pem" -pubout | base64 -w0)"
+          REMOTE
+            exit 0
+          fi
+          scp -q "${ssh_options[@]}" ops/assistant-v2-acceptance/request.b64 ops/assistant-v2-acceptance/recipient.pem "$target:$remote_dir/"
+          ssh "${ssh_options[@]}" "$target" 'bash -s' <<'REMOTE'
+          set -euo pipefail
+          remote_dir=/root/.aplus-assistant-v2-acceptance-f9544832
+          trap 'rm -f -- "$remote_dir/receive.pem" "$remote_dir/request.b64" "$remote_dir/recipient.pem"; rmdir -- "$remote_dir" 2>/dev/null || true' EXIT
+          test -n "$(find "$remote_dir/receive.pem" -maxdepth 0 -type f -mmin -30 -print)"
+          request="$(base64 -d "$remote_dir/request.b64" | openssl pkeyutl -decrypt -inkey "$remote_dir/receive.pem" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 | base64 -w0)"
+          rm -f -- "$remote_dir/receive.pem" "$remote_dir/request.b64"
+          cd /opt/aplussolution
+          output="$(
+            docker compose exec -T -e ASSISTANT_ACCEPTANCE_REQUEST="$request" backend python manage.py shell 2>/dev/null <<'PY' |
+          import base64
+          import json
+          import os
+          from datetime import date
+          from time import monotonic
+          from types import SimpleNamespace
+          from django.conf import settings
+          from django.db import connection, transaction
+          from django.utils import timezone
+          from core import assistant_agent as agent, assistant_data as data, assistant_reporting as reports
+          from core.assistant_models import AssistantConfiguration
+          from core.automation_views import _payroll_statement_map
+          from core.models import WorkingTimeAccountRecord
+          from core.working_time import record_dict
+
+          request = json.loads(base64.b64decode(os.environ.pop('ASSISTANT_ACCEPTANCE_REQUEST')))
+          person, year = request['subject'], request['year']
+          assert isinstance(person, str) and 2 <= len(person) <= 100 and year == 2026
+
+          def verify():
+              plan, clarification = reports.resolve({'tool': 'time_account', 'employees': [person],
+                                                      'start': f'{year}-01-01', 'end': f'{year}-12-31',
+                                                      'sort': 'name', 'group': 'month'})
+              if clarification:
+                  return {'status': clarification['status']}
+              result = data.read(plan, administrator=True)
+              raw = list(WorkingTimeAccountRecord.objects.filter(worker_id__in=plan['worker_ids'], year_month__year=year,
+                         year_month__lte=timezone.localdate().replace(day=1)).select_related('worker__user', 'worker__master_data')
+                         .order_by('year_month'))
+              statements = _payroll_statement_map(raw)
+              workspace = [record_dict(record, statements.get((str(record.worker_id), record.year_month))) for record in raw]
+              assert len(workspace) == len(result['rows'])
+              for actual, expected in zip(result['rows'], workspace):
+                  assert actual['date'] == expected['year_month']
+                  assert actual['opening_hours'] == expected['carryover_previous']
+                  assert actual['balance_hours'] == (None if expected['is_open_month'] else expected['saldo_cumulative'])
+                  assert actual['difference_hours'] == (None if expected['is_open_month'] or expected['historical_soll_unverified']
+                                                        else expected['difference_hours'])
+              summary = [{key: value for key, value in row.items() if key not in ('entity', 'kind')}
+                         for row in result['totals']]
+              keys = ('date', 'actual_hours', 'target_hours', 'difference_hours', 'opening_hours', 'reference_hours',
+                      'balance_hours', 'monthly_balance_hours', 'adjustment_hours', 'balance_open', 'paid_hours',
+                      'reconciliation', 'record_type')
+              fields = [{key: row.get(key) for key in keys} for row in result['rows']]
+              config = AssistantConfiguration.objects.get(pk=1)
+              answers, history = [], []
+              for question in (f'How many overhours for {person}?', 'for2026',
+                               f'How many overtime hours does {person} have in 2026?'):
+                  assistant = agent.Agent(model=config.model or settings.OPENAI_MODEL, today=timezone.localdate(),
+                                          history=history, guard=lambda: True, deadline=monotonic() + 50)
+                  try:
+                      selected, answer = assistant.run(question)
+                      history.append(SimpleNamespace(plan=selected, question=question, result=answer))
+                      answers.append({'tool': selected.get('tool'), 'status': answer.get('status'),
+                                      'text': answer.get('answer'), 'found_months': answer.get('row_count')})
+                  except Exception as exc:
+                      answers.append({'status': type(exc).__name__})
+              return {'status': 'reconciled', 'as_of': result['as_of'], 'assistant_enabled': config.enabled,
+                      'workspace_months': len(workspace), 'summary': summary, 'months': fields, 'answers': answers}
+
+          try:
+              with transaction.atomic():
+                  with connection.cursor() as cursor:
+                      cursor.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
+                      cursor.execute("SET LOCAL statement_timeout = '5s'")
+                  output = verify()
+          except Exception as exc:
+              output = {'status': type(exc).__name__}
+          print(agent.encode(output))
+          PY
+            openssl cms -encrypt -binary -aes-256-cbc -outform DER "$remote_dir/recipient.pem" | base64 -w0
+          )"
+          printf 'ACCEPTANCE_ENCRYPTED_RESULT=%s\n' "$output"
+          REMOTE
