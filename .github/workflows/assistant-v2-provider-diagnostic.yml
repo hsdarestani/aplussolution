@@ -1,0 +1,65 @@
+name: KI-Assistent synthetic production provider diagnostic
+on:
+  push:
+    branches: [codex/assistant-v2-private-acceptance]
+    paths: ['.github/workflows/assistant-v2-provider-diagnostic.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      PRIMARY_HOST: ${{ secrets.STRATO_HOST }}
+      PRIVATE_KEY: ${{ secrets.STRATO_SSH_PRIVATE_KEY }}
+    steps:
+      - name: Trace the configured provider using synthetic evidence
+        run: |
+          set -euo pipefail
+          umask 077
+          key="$RUNNER_TEMP/assistant-provider-diagnostic.key"
+          printf '%s\n' "$PRIVATE_KEY" > "$key"
+          trap 'rm -f -- "$key"' EXIT
+          ssh -i "$key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=12 root@"$PRIMARY_HOST" 'cd /opt/aplussolution && docker compose exec -T backend python manage.py shell' <<'PY'
+          from datetime import date
+          from time import monotonic
+          from django.conf import settings
+          from core.assistant_agent import Agent, Source
+          from core.assistant_models import AssistantConfiguration
+
+          class SyntheticAgent(Agent):
+              def protect_input_names(self, question):
+                  self.facts.alias('Synthetic Employee', 'Subject')
+
+              def read(self, plan, administrator, **kwargs):
+                  row = {'name': 'Synthetic Employee', 'kind': 'worker', 'date': '2026-11',
+                         'balance_hours': '31.75', 'closing_basis': 'last_posted', 'opening_hours': '9.25'}
+                  self.sources.append(Source(plan, {'status': 'ok', 'source': 'Synthetic fixture', 'rows': [row],
+                              'totals': [row], 'warnings': {}, 'as_of': '2026-12-14T12:00:00+00:00', 'freshness': ''}))
+                  return self.tool_payload(self.sources[-1])
+
+              def provider(self, messages, specifications):
+                  try:
+                      reply = super().provider(messages, specifications)
+                  except Exception as exc:
+                      cause = exc.__cause__
+                      response = getattr(cause, 'response', None)
+                      fields = {}
+                      if response is not None:
+                          body = response.json().get('error', {})
+                          fields = {key: body.get(key) for key in ('type', 'code', 'param')}
+                      print('PROVIDER_EXCEPTION', type(exc).__name__, type(cause).__name__,
+                            getattr(response, 'status_code', None), fields)
+                      raise
+                  print('PROVIDER_REPLY', bool(reply.get('tool_calls')), str(reply.get('content'))[:1000])
+                  return reply
+
+          config = AssistantConfiguration.objects.get(pk=1)
+          probe = SyntheticAgent(model=config.model or settings.OPENAI_MODEL, today=date(2026, 12, 14),
+                                 history=[], guard=lambda: True, deadline=monotonic() + 50)
+          try:
+              _, result = probe.run('How many overhours for Synthetic Employee in 2026?')
+              print('DIAGNOSTIC_RESULT', result.get('status'), bool(result.get('answer')))
+          except Exception as exc:
+              print('DIAGNOSTIC_FAILURE', type(exc).__name__)
+          PY
