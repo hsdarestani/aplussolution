@@ -16,7 +16,7 @@ from rest_framework.exceptions import PermissionDenied, Throttled, ValidationErr
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
-from . import assistant_intent as intent, assistant_reporting as reports
+from . import assistant_agent as agent, assistant_data as data, assistant_intent as intent, assistant_reporting as reports
 from .assistant_export import report_response
 from .models import AssistantConfiguration, AssistantConversation, AssistantTurn, AssistantUsage, User
 from .permissions import IsAdmin
@@ -26,7 +26,6 @@ RUN_LIMIT = timedelta(seconds=60)
 CONVERSATION_LIMIT = 100
 TURN_LIMIT = 250
 PAGE_SIZE = 50
-PREVIEW_SIZE = 30
 
 
 class ConversationInput(serializers.Serializer):
@@ -65,11 +64,22 @@ def allowed(user, configuration):
 
 
 def require_access(user):
+    return access_context(user)[0]
+
+
+def access_context(user):
     configuration = config()
     current = User.objects.filter(pk=user.pk).only('is_active', 'role', 'deletion_requested_at').first()
     if current is None or not allowed(current, configuration):
         raise PermissionDenied('Der KI-Assistent ist für diesen Zugang nicht freigegeben.')
-    return configuration
+    return configuration, current.role == User.Role.ADMIN
+
+
+def visible_turns(query, administrator):
+    if administrator:
+        return query
+    from django.db.models import Q
+    return query.filter(Q(plan__admin_only__isnull=True) | Q(plan__admin_only=False))
 
 
 def owned(user, pk):
@@ -143,7 +153,7 @@ def conversations(request):
 @api_view(['GET', 'PATCH', 'DELETE'])
 @permission_classes([IsAuthenticated])
 def conversation(request, pk):
-    require_access(request.user)
+    _, administrator = access_context(request.user)
     item = owned(request.user, pk)
     if request.method == 'DELETE':
         item.delete()
@@ -156,7 +166,7 @@ def conversation(request, pk):
         return no_store(Response(conversation_json(item)))
     item.turns.filter(state='running', created_at__lt=timezone.now() - RUN_LIMIT).update(state='error')
     offset = (page_number(request) - 1) * PAGE_SIZE
-    recent = list(item.turns.order_by('-created_at', '-pk')[offset:offset + PAGE_SIZE + 1])
+    recent = list(visible_turns(item.turns, administrator).order_by('-created_at', '-pk')[offset:offset + PAGE_SIZE + 1])
     return no_store(Response({**conversation_json(item), 'turns': [turn_json(turn) for turn in reversed(recent[:PAGE_SIZE])],
                               'has_more': len(recent) > PAGE_SIZE}))
 
@@ -165,48 +175,38 @@ def stream_event(kind, **payload):
     return json.dumps({'event': kind, **payload}, ensure_ascii=False) + '\n'
 
 
-def answer_stream(user, turn, usage, model, previous):
+def answer_stream(user, turn, usage, model, history, administrator):
     started = monotonic()
-    tokens = (0, 0)
     plan = {}
     outcome = 'failed'
     result = {'status': 'error'}
     state = 'error'
+
+    def guard():
+        _, current_admin = access_context(user)
+        if current_admin != administrator:
+            raise PermissionDenied
+        if not AssistantTurn.objects.filter(pk=turn.pk, state='running',
+                                            created_at__gte=timezone.now() - RUN_LIMIT).exists():
+            raise agent.Cancelled
+        return current_admin
+
+    assistant = agent.Agent(model=model, today=timezone.localdate(), history=history, guard=guard,
+                            deadline=started + 54)
     try:
         yield stream_event('progress', state='interpreting')
-        require_access(user)
-        if not AssistantTurn.objects.filter(pk=turn.pk, state='running').exists():
-            return
-        plan, tokens = intent.interpret(
-            turn.question, previous.plan if previous else {}, previous.question if previous else '',
-            model, timezone.localdate(),
-        )
-        if not AssistantTurn.objects.filter(pk=turn.pk, state='running').exists():
-            return
+        guard()
         yield stream_event('progress', state='reporting')
-        require_access(user)
-        if plan['tool'] in {'unsupported', 'clarify'}:
-            result = {'status': plan['tool']}
-        else:
-            with reports.query_budget():
-                plan, clarification = reports.resolve(plan)
-                report = reports.result_for(plan) if not clarification else None
-            if clarification:
-                result = clarification
-            else:
-                result = {key: value for key, value in report.items() if key != 'rows'}
-                result['row_count'] = len(report['rows'])
-                result['total_count'] = len(report['totals'])
-                result['totals'] = result['totals'][:PREVIEW_SIZE]
-                if plan['tool'] not in reports.WORK_TOOLS:
-                    result['preview'] = report['rows'][:12]
-        require_access(user)
+        plan, result = assistant.run(turn.question)
+        guard()
         state, outcome = 'done', result['status']
+    except agent.Cancelled:
+        return
     except reports.ReportLimit:
         result, outcome = {'status': 'limit'}, 'limit'
     except intent.IntentError:
         result, outcome = {'status': 'provider_error'}, 'provider_error'
-    except PermissionDenied:
+    except (PermissionDenied, PermissionError):
         result, outcome = {'status': 'disabled'}, 'denied'
     except DatabaseError:
         result, outcome = {'status': 'error'}, 'failed'
@@ -215,7 +215,8 @@ def answer_stream(user, turn, usage, model, previous):
         changed = AssistantTurn.objects.filter(pk=turn.pk, state='running', created_at__gte=timezone.now() - RUN_LIMIT).update(
             state=state, result=result, plan=plan if state == 'done' else {}, updated_at=timezone.now(),
         )
-        complete_usage(usage, started, outcome if changed else 'cancelled', tool=plan.get('tool', ''), model=model, tokens=tokens)
+        complete_usage(usage, started, outcome if changed else 'cancelled', tool=plan.get('tool', ''),
+                       model=model, tokens=assistant.tokens)
     if changed:
         turn.refresh_from_db()
         yield stream_event('turn', turn=turn_json(turn))
@@ -224,7 +225,7 @@ def answer_stream(user, turn, usage, model, previous):
 @api_view(['POST'])
 @permission_classes([IsAuthenticated])
 def turns(request, pk):
-    configuration = require_access(request.user)
+    configuration, administrator = access_context(request.user)
     form = TurnInput(data=request.data)
     form.is_valid(raise_exception=True)
     data = form.validated_data
@@ -236,20 +237,22 @@ def turns(request, pk):
         turn_id = uuid5(item.pk, str(data['id']))
         existing = item.turns.filter(pk=turn_id).first()
         if existing:
+            if existing.plan.get('admin_only') and not administrator:
+                raise PermissionDenied
             return no_store(Response({'turn': turn_json(existing)}))
         if AssistantTurn.objects.filter(conversation__owner=request.user, state='running',
                                         created_at__gte=timezone.now() - RUN_LIMIT).exists():
             return no_store(Response({'detail': 'Eine Antwort wird bereits erstellt.'}, status=409))
         if item.turns.count() >= TURN_LIMIT:
             raise ValidationError('Dieses Gespräch hat seine maximale Länge erreicht.')
-        previous_query = item.turns.filter(state='done').order_by('-created_at', '-pk')
+        visible = visible_turns(item.turns, administrator)
+        previous_query = visible.filter(state='done').order_by('created_at', 'pk')
         question = data.get('question')
         if data.get('regenerate'):
-            target = get_object_or_404(item.turns.exclude(state='running'), pk=data['regenerate'])
+            target = get_object_or_404(visible.exclude(state='running'), pk=data['regenerate'])
             question = target.question
             previous_query = previous_query.filter(created_at__lt=target.created_at)
-        previous = next((candidate for candidate in previous_query[:8]
-                         if candidate.result.get('status') in {'ok', 'ambiguous', 'not_found'}), None)
+        history = list(previous_query[:TURN_LIMIT])
         AssistantConfiguration.objects.select_for_update().only('id').get(pk=1)
         in_flight = AssistantUsage.objects.filter(operation='chat', outcome='running',
                                                  created_at__gte=timezone.now() - RUN_LIMIT)
@@ -259,7 +262,7 @@ def turns(request, pk):
         turn = item.turns.create(pk=turn_id, question=question)
         item.save(update_fields=['updated_at'])
     response = StreamingHttpResponse(answer_stream(request.user, turn, usage, configuration.model or settings.OPENAI_MODEL,
-                                                  previous), content_type='application/x-ndjson')
+                                                  history, administrator), content_type='application/x-ndjson')
     response['X-Accel-Buffering'] = 'no'
     return no_store(response)
 
@@ -277,9 +280,9 @@ def cancel(request, pk, turn_id):
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
 def evidence(request, pk, turn_id):
-    require_access(request.user)
+    _, administrator = access_context(request.user)
     item = owned(request.user, pk)
-    turn = get_object_or_404(item.turns, pk=turn_id, state='done')
+    turn = get_object_or_404(visible_turns(item.turns, administrator), pk=turn_id, state='done')
     if turn.result.get('status') != 'ok':
         raise ValidationError('Für diese Antwort sind keine Nachweise verfügbar.')
     format_name = request.query_params.get('file')
@@ -293,8 +296,10 @@ def evidence(request, pk, turn_id):
     outcome = 'failed'
     try:
         with reports.query_budget():
-            result = reports.result_for(turn.plan)
-        require_access(request.user)
+            plans = turn.plan.get('reports') or [turn.plan]
+            result = agent.combined_report([agent.Source(plan, data.read(plan, administrator)) for plan in plans])
+        if access_context(request.user)[1] != administrator:
+            raise PermissionDenied
         if format_name:
             if format_name == 'pdf' and len(result['rows']) > 1500:
                 raise reports.ReportLimit

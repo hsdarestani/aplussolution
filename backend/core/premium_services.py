@@ -162,6 +162,11 @@ def auto_schedule(start, end, apply=False, location_id=None, worker_ids=None):
     }
 
 
+def estimated_slot_labor_cost(slot, *, scheduled_hours):
+    rate = (slot.worker.tariff_hourly_rate or 0) + (slot.worker.extra_allowance or 0)
+    return scheduled_hours * rate
+
+
 def labor_forecast(start, end, location_id=None):
     qs = DailyForecast.objects.select_related('location', 'metric').filter(date__gte=start, date__lte=end)
     if location_id:
@@ -177,9 +182,8 @@ def labor_forecast(start, end, location_id=None):
             shift__starts_at__lt=day_end, shift__ends_at__gt=day_start,
         ):
             shift_hours = hours(slot.shift)
-            rate = (slot.worker.tariff_hourly_rate or 0) + (slot.worker.extra_allowance or 0)
             total_hours += shift_hours
-            labor_cost += shift_hours * rate
+            labor_cost += estimated_slot_labor_cost(slot, scheduled_hours=shift_hours)
         budget = forecast.labor_budget_amount or (
             forecast.projected_sales * forecast.labor_budget_percent / 100
             if forecast.projected_sales and forecast.labor_budget_percent else 0
