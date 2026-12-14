@@ -16,6 +16,8 @@ PALE = colors.HexColor('#F2F5F4')
 STRIPE = colors.HexColor('#F8F9F9')
 RULE = colors.HexColor('#D6DEDA')
 GOLD = colors.HexColor('#A47C2C')
+POSITIVE = colors.HexColor('#187344')
+NEGATIVE = colors.HexColor('#B42318')
 MONTHS = ('', 'Januar', 'Februar', 'März', 'April', 'Mai', 'Juni',
           'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember')
 
@@ -108,7 +110,7 @@ def render_employee_overview(name, employment, entry_date, months):
         ]))
         return group
 
-    def data_table(headers, rows, fractions, right_columns, compact=False, bold_last=False):
+    def data_table(headers, rows, fractions, right_columns, compact=False, bold_last=False, signed_delta_column=None):
         font_size = 8.5 if compact else 11
         pad = 2 if compact else 5
         table_data = []
@@ -117,11 +119,14 @@ def render_employee_overview(name, employment, entry_date, months):
             for j, value in enumerate(row):
                 header = i == 0
                 bold = header or (bold_last and j == len(row) - 1)
+                text_color = MUTED if header else INK
+                if not header and j == signed_delta_column:
+                    text_color = POSITIVE if str(value).startswith('+') else NEGATIVE if str(value).startswith('-') else MUTED
                 style = ParagraphStyle(
                     'cell', fontName='Helvetica-Bold' if bold else 'Helvetica',
                     fontSize=8.5 if header else font_size,
                     leading=10 if compact or header else 13,
-                    textColor=MUTED if header else INK,
+                    textColor=text_color,
                     alignment=TA_RIGHT if j in right_columns else TA_LEFT,
                 )
                 cells.append(Paragraph(escape(str(value)), style))
@@ -173,22 +178,28 @@ def render_employee_overview(name, employment, entry_date, months):
               _sum_complete([m['balance'] for m in months]), paid_text),
         Spacer(1, 13), para('Monatliche Übersicht', 'section'), Spacer(1, 9),
     ])
-    overview_rows = [
-        [MONTHS[m['period'].month] if len(years) == 1 else _month(m['period']),
-         _number(m['ist']), '–' if m['paid'] is None else _number(m['paid']),
-         _money(m['payout']), '–' if m['balance'] is None else _signed(m['balance'])]
-        for m in months
-    ]
+    overview_rows = []
+    cumulative = Decimal('0')
+    for m in months:
+        balance = m['balance']
+        # A missing month balance makes subsequent totals incomplete, not zero.
+        cumulative = cumulative + balance if cumulative is not None and balance is not None else None
+        overview_rows.append([
+            MONTHS[m['period'].month] if len(years) == 1 else _month(m['period']),
+            _number(m['ist']), '–' if m['paid'] is None else _number(m['paid']),
+            _money(m['payout']), '–' if cumulative is None else _signed(cumulative),
+            '–' if balance is None else _signed(balance),
+        ])
     if overview_rows:
         story.append(data_table(
-            ['Monat', 'Ist (Std.)', 'Bezahlt* (Std.)', 'Auszahlung', 'Überstunden (Std.)'],
-            overview_rows, [.22, .15, .18, .21, .24], {1, 2, 3, 4},
-            compact=len(months) > 8, bold_last=True,
+            ['Monat', 'Ist (Std.)', 'Bezahlt* (Std.)', 'Auszahlung', 'Kumulierter Stundensaldo (Std.)', 'Monat +/- (Std.)'],
+            overview_rows, [.18, .12, .15, .17, .23, .15], {1, 2, 3, 4, 5},
+            compact=len(months) > 8, bold_last=True, signed_delta_column=5,
         ))
     else:
         story.append(para('Keine Monatsdaten im ausgewählten Zeitraum vorhanden.', 'meta'))
     story.append(Spacer(1, 10))
-    story.append(para('* Bezahlt = hinterlegte Abrechnungsstunden; kein Zahlungsnachweis. Überstunden = gespeicherter Monatssaldo einschließlich etwaiger Korrekturen.', 'note'))
+    story.append(para('* Bezahlt = hinterlegte Abrechnungsstunden; kein Zahlungsnachweis. Monat +/- = gespeicherter Monatssaldo einschließlich etwaiger Korrekturen. Kumulierter Stundensaldo = Summe ab Beginn des ausgewählten Zeitraums; bei fehlendem Monatssaldo nicht vollständig berechenbar.', 'note'))
     if any(m['salary'] for m in months):
         story.append(para('Bei Gehalt richtet sich der Stundensaldo nach der vertraglichen Basis; nicht belegte bezahlte Stunden bleiben leer.', 'note'))
     differences = [mismatch(m) for m in months if mismatch(m)]

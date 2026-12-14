@@ -219,3 +219,27 @@ def test_compact_employee_pdf_empty_period_is_valid():
     pages = PdfReader(io.BytesIO(render_employee_overview('Testperson', '', '', []))).pages
     assert len(pages) == 1
     assert 'Keine Monatsdaten' in pages[0].extract_text()
+
+
+def test_employee_overview_running_balance_and_monthly_delta():
+    from core.employee_overview_pdf import render_employee_overview
+
+    balances = [Decimal('2.00'), Decimal('-5.00'), Decimal('0.00'), Decimal('4.00'), None, Decimal('2.00')]
+    months = [
+        {'period': date(2026, i, 1), 'ist': Decimal('30.00'),
+         'paid': Decimal('30.00'), 'balance': balance, 'salary': False,
+         'payout': None, 'net': None, 'entries': [], 'review_count': 0}
+        for i, balance in enumerate(balances, 1)
+    ]
+    pages = PdfReader(io.BytesIO(render_employee_overview('Testperson', '', '', months[::-1]))).pages
+    overview = pages[0].extract_text()
+    assert 'Kumulierter Stundensaldo' in overview
+    assert 'Monat +/- (Std.)' in overview
+    import re
+    # Row text order: monthly label, actual, paid, payout, cumulative, delta.
+    assert re.search(r'Januar\s+30,00\s+30,00\s+–\s+\+2,00\s+\+2,00', overview)
+    assert re.search(r'Februar\s+30,00\s+30,00\s+–\s+-3,00\s+-5,00', overview)
+    assert re.search(r'März\s+30,00\s+30,00\s+–\s+-3,00\s+0,00', overview)
+    assert re.search(r'April\s+30,00\s+30,00\s+–\s+\+1,00\s+\+4,00', overview)
+    assert re.search(r'Juni\s+30,00\s+30,00\s+–\s+–\s+\+2,00', overview)
+    assert '-5,00' in pages[2].extract_text()
