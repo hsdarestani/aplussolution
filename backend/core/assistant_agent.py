@@ -257,7 +257,9 @@ class Agent:
         self.calls = 0
         self.clarification = None
         self.read_count = 0
-        self.restricted = False
+        # A provider may refer to a protected prior snapshot even if this turn reads
+        # no new report. Preserve the prior scope on every derived reply.
+        self.restricted = any(turn.plan.get('admin_only') for turn in history)
 
     def history_page(self, before, size):
         first = max(0, before - size)
@@ -498,7 +500,7 @@ class Agent:
         self.guard()
         if self.clarification and not self.sources:
             plan, result = self.clarification
-            return plan, {**result, 'answer': answer}
+            return {**plan, 'admin_only': self.restricted}, {**result, 'answer': answer}
         if self.sources:
             selected = reply.get('report')
             index = selected - 1 if type(selected) is int and 1 <= selected <= len(self.sources) else len(self.sources) - 1
@@ -516,7 +518,7 @@ class Agent:
         if answer:
             # The deployed clients show clarification choices as plain text, including
             # when no evidence report exists. Keep the report actions off this response.
-            return {'language': language, 'followup': answer}, {
+            return {'language': language, 'followup': answer, 'admin_only': self.restricted}, {
                 'status': 'clarify', 'answer': answer, 'choices': [{'name': answer, 'code': 'KI'}],
             }
         raise intent.IntentError

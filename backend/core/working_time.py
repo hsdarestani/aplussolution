@@ -1,6 +1,3 @@
-Warning: truncated output (original token count: 25045)
-Total output lines: 2248
-
 import csv
 import io
 import json
@@ -494,6 +491,18 @@ def _minijob_limit(year_month: date) -> Decimal | None:
     return limits.get(year_month.year)
 
 
+def _lexware_base_pay(payslip: dict) -> Decimal | None:
+    """Base Lohn/Gehalt only, never total gross or surcharge amounts."""
+    if payslip.get('base_amount') not in (None, ''):
+        return dec(payslip['base_amount']).quantize(TWO)
+    if payslip.get('compensation_type') == 'hourly':
+        if payslip.get('quantity') not in (None, '') and payslip.get('hourly_rate') not in (None, ''):
+            return (dec(payslip['quantity']) * dec(payslip['hourly_rate'])).quantize(TWO)
+    if payslip.get('compensation_type') == 'salary' and payslip.get('monthly_salary') not in (None, ''):
+        return dec(payslip['monthly_salary']).quantize(TWO)
+    return None
+
+
 def _report_transfer_total(statement: PayrollStatement) -> Decimal | None:
     items = [
         item for item in list(statement.raw_data or [])
@@ -586,6 +595,7 @@ def statement_dict(statement: PayrollStatement | None) -> dict | None:
         'document_url': statement.document.url if statement.document else '',
         'lexware_compensation_type': accounting_payslip.get('compensation_type') or '',
         'lexware_paid_hours': accounting_payslip.get('quantity') if accounting_payslip.get('compensation_type') == 'hourly' else None,
+        'lexware_base_amount': str(_lexware_base_pay(accounting_payslip)) if _lexware_base_pay(accounting_payslip) is not None else None,
         'lexware_hourly_rate': accounting_payslip.get('hourly_rate'),
         'lexware_monthly_salary': accounting_payslip.get('monthly_salary'),
         'lexware_payout_amount': payout_payslip.get('payout_amount'),
@@ -730,10 +740,14 @@ def record_dict(
     lexware_salary_month = (
         str((payroll_statement or {}).get('lexware_compensation_type') or '').strip().lower() == 'salary'
     )
+    base_pay = _lexware_base_pay(_statement_payslip(statement))
+    year_limit = _minijob_limit(row.year_month)
     suspicious_109 = (
         lexware_person_group == '109'
         and lexware_salary_month
-        and dec((payroll_statement or {}).get('gross_amount')) > _minijob_limit(row.year_month)
+        and year_limit is not None
+        and base_pay is not None
+        and base_pay > year_limit
     )
     if lexware_person_group == '109' and not suspicious_109:
         employment_type = WorkerProfile.EmploymentType.MINI
@@ -755,7 +769,9 @@ def record_dict(
     classification_unverified = bool(
         employment_type == WorkerProfile.EmploymentType.MINI
         and lexware_salary_month
-        and dec((payroll_statement or {}).get('gross_amount')) > _minijob_limit(row.year_month)
+        and year_limit is not None
+        and base_pay is not None
+        and base_pay > year_limit
         and not lexware_person_group
     )
     if classification_unverified:
@@ -767,7 +783,12 @@ def record_dict(
             or classification_unverified
         ))
     )
-    minijob_limit = _minijob_limit(row.year_month) if is_minijob_month else None
+    minijob_limit = year_limit if is_minijob_month else None
+    # The internal base-pay cap concerns settled Lohn, not all worked hours.
+    # An estimate must not be presented as a verified Lexware amount.
+    reference_base = base_pay if base_pay is not None else (
+        paid_total * dec(row.hourly_rate)
+    ).quantize(TWO)
     result = {
         'id': str(row.id),
         'worker_id': str(row.worker_id),
@@ -811,17 +832,12 @@ def record_dict(
         'synced_at': row.synced_at.isoformat() if row.synced_at else None,
         'payroll_statement': payroll_statement,
         'minijob_limit': str(minijob_limit) if minijob_limit is not None else None,
-        # Informational only. Use base gross here because treatment of supplements
-        # in the Minijob earnings test depends on the payroll/tax classification.
-        # The imported Lexware gross is stronger evidence than an A+ estimate
-        # (which may be zero for a worker without approved A+ time entries).
+        # Internal base-pay threshold, not a full legal earnings assessment.
+        'minijob_base_pay': str(reference_base),
+        'minijob_base_pay_verified': base_pay is not None,
         'minijob_warning': bool(
-            minijob_limit is not None
-            and (
-                dec((payroll_statement or {}).get('gross_amount'))
-                if (payroll_statement or {}).get('gross_amount') not in (None, '')
-                else dec(row.gross_amount)
-            ) > minijob_limit
+            minijob_limit is not None and not is_open_month
+            and reference_base > minijob_limit
         ),
         'absence_days': int((absence_summary or {}).get('absence_days') or 0),
         'vacation_days': int((absence_summary or {}).get('vacation_days') or 0),
@@ -901,13 +917,9 @@ def record_dict(
             'Beschäftigungsart anhand der Personalunterlagen prüfen.'
         )
     if result['minijob_warning']:
-        reference_gross = (
-            dec((payroll_statement or {}).get('gross_amount'))
-            if (payroll_statement or {}).get('gross_amount') not in (None, '')
-            else dec(row.gross_amount)
-        )
+        evidence_label = 'Lexware Grundlohn' if base_pay is not None else 'geschätzter Grundlohn (unbestätigt)'
         contract_issues.append(
-            f'Minijob prüfen: nachgewiesenes Brutto {reference_gross} € '
+            f'Minijob prüfen: {evidence_label} {reference_base} € '
             f'liegt über {minijob_limit} €. Einzelfall und Zeitraum prüfen.'
         )
 
@@ -1019,7 +1031,225 @@ def export_csv(queryset) -> HttpResponse:
         scoped_previous = (scoped_saldo - dec(data.get('monthly_balance_hours'))).quantize(TWO)
         writer.writerow([
             data['employee_name'], data['year_month'], data['ist_hours'],
-            data['s…3045 tokens truncated…= 'attachment; filename="02_Lohnkonto_Gesamt.xlsx"'
+            data['soll_hours'], data['difference_hours'], signed_saldo(scoped_previous),
+            data['paid_hours'], data['manual_adjustment'], signed_saldo(scoped_saldo),
+            data['hourly_rate'], data['gross_amount'],
+            data['employment_type'], data['paid_total_hours'], signed_saldo(data['monthly_balance_hours']),
+            data['night_hours'], data['saturday_hours'], data['sunday_hours'],
+            data['surcharge_amount'], data['gross_with_surcharges'],
+            payroll.get('gross_amount') or '', payroll.get('net_amount') or '',
+            payroll.get('lexware_payout_amount') or payroll.get('transferred_amount') or '',
+            payroll.get('payment_date') or '',
+            payroll.get('lexware_compensation_type') or '',
+            data.get('reconciliation_status') or '',
+            ' | '.join(data.get('reconciliation_issues') or []),
+            (data.get('surcharge_reconciliation') or {}).get('night', {}).get('status') or '',
+            (data.get('surcharge_reconciliation') or {}).get('saturday', {}).get('status') or '',
+            (data.get('surcharge_reconciliation') or {}).get('sunday', {}).get('status') or '',
+            data['holiday_hours'], data['holiday_surcharge_amount'],
+            (data.get('surcharge_reconciliation') or {}).get('holiday', {}).get('status') or '',
+            data.get('absence_days') or 0,
+            data.get('vacation_days') or 0,
+            data.get('sick_days') or 0,
+            data.get('other_absence_days') or 0,
+            payroll.get('lexware_sick_hours') or '',
+            payroll.get('lexware_u1_reimbursement') or '',
+        ])
+    response = HttpResponse('\ufeff' + output.getvalue(), content_type='text/csv; charset=utf-8')
+    response['Content-Disposition'] = 'attachment; filename="arbeitszeit-lohnkonto.csv"'
+    return response
+
+
+
+def _entry_time_review(entry: dict) -> str:
+    """Potential attendance inconsistencies, never automatic payroll edits.
+
+    German break thresholds are screening criteria, not a legal verdict:
+    collective agreements, special rules and documentary corrections may apply.
+    """
+    gross_value = entry.get('gross_minutes')
+    if gross_value not in (None, ''):
+        gross = max(0, int(gross_value))
+    else:
+        start = parse_dt(entry.get('local_clock_in') or entry.get('clock_in'))
+        end = parse_dt(entry.get('local_clock_out') or entry.get('clock_out'))
+        gross = max(0, int((end - start).total_seconds() // 60)) if start and end else 0
+    if gross <= 0:
+        return ''
+    pause = max(0, int(entry.get('break_minutes') or 0))
+    reported = entry.get('worked_minutes')
+    required = 45 if gross > 540 else 30 if gross > 360 else 0
+    warnings = []
+    if required and pause < required:
+        warnings.append(f'Pause {pause} Min. bei {gross} Min. Anwesenheit (Richtwert {required} Min.)')
+    if max(0, gross - pause) > 600:
+        warnings.append('Nettoarbeitszeit über 10 Stunden')
+    if reported not in (None, '') and abs(int(reported) - max(0, gross - pause)) > 2:
+        warnings.append(
+            f'Nettoangabe {int(reported)} Min. statt rechnerisch {max(0, gross - pause)} Min.'
+        )
+    return '; '.join(warnings)
+
+
+def export_xlsx(queryset) -> HttpResponse:
+    rows = list(queryset.select_related('worker__user'))
+    statements = _statement_map(rows)
+    absences = absence_summary_map(rows)
+    prepared = []
+    for row in rows:
+        data = record_dict(
+            row,
+            statements.get((str(row.worker_id), row.year_month)),
+            absence_summary=absences.get((str(row.worker_id), row.year_month)),
+        )
+        if _report_item_relevant(data):
+            prepared.append((row, data))
+    scoped_saldos = _scoped_saldo_map([data for _, data in prepared])
+    report_rows = [row for row, _ in prepared]
+    wb = Workbook()
+    ws = wb.active
+    ws.title = 'Arbeitszeitkonto'
+    headers = [
+        'Mitarbeiter', 'Monat', 'Ist-Stunden', 'Soll-Stunden', 'Plusstunden',
+        'Übertrag', 'Ausbezahlt', 'Korrektur', 'Saldo', 'Stundensatz', 'Brutto',
+        'Beschäftigung', 'Bezahlte Stunden gesamt', 'Monatssaldo',
+        'Nachtstunden', 'Samstagsstunden', 'Sonntagsstunden', 'Zuschläge',
+        'Brutto inkl. Zuschläge', 'Lexware Brutto', 'Lexware Netto',
+        'Lexware Auszahlung', 'Lexware Zahlungsdatum', 'Vergütungsart',
+        'Abgleich Status', 'Prüfhinweise', 'Nacht Abgleich',
+        'Samstag Abgleich', 'Sonntag Abgleich',
+        'Feiertag Hessen Std.', 'Feiertag Zuschlag EUR', 'Feiertag Abgleich',
+        'Abwesenheit Tage', 'Urlaub Tage', 'Krank Tage', 'Sonstige Abwesenheit Tage',
+        'Lexware Krank Stunden', 'Lexware U1 Erstattung',
+    ]
+    headers.append('Sollnachweis')
+    ws.append(headers)
+    for row, data in prepared:
+        payroll = data.get('payroll_statement') or {}
+        scoped_saldo = scoped_saldos.get(
+            (str(data.get('worker_id') or ''), str(data.get('year_month') or '')),
+            Decimal('0.00'),
+        )
+        scoped_previous = (scoped_saldo - dec(data.get('monthly_balance_hours'))).quantize(TWO)
+        ws.append([
+            data['employee_name'], data['year_month'], float(data['ist_hours']),
+            None if data.get('historical_soll_unverified') else float(data['soll_hours']),
+            None if data.get('historical_soll_unverified') else float(data['difference_hours']),
+            float(scoped_previous), float(data['paid_hours']),
+            float(data['manual_adjustment']), float(scoped_saldo),
+            float(data['hourly_rate']), float(data['gross_amount']),
+            _employment_label(data['employment_type']), float(data['paid_total_hours']),
+            float(data['monthly_balance_hours']), float(data['night_hours']),
+            float(data['saturday_hours']), float(data['sunday_hours']),
+            float(data['surcharge_amount']), float(data['gross_with_surcharges']),
+            float(payroll['gross_amount']) if payroll.get('gross_amount') else None,
+            float(payroll['net_amount']) if payroll.get('net_amount') else None,
+            float(payroll.get('lexware_payout_amount') or payroll.get('transferred_amount')) if (payroll.get('lexware_payout_amount') or payroll.get('transferred_amount')) else None,
+            payroll.get('payment_date') or '',
+            payroll.get('lexware_compensation_type') or '',
+            data.get('reconciliation_status') or '',
+            ' | '.join(data.get('reconciliation_issues') or []),
+            (data.get('surcharge_reconciliation') or {}).get('night', {}).get('status') or '',
+            (data.get('surcharge_reconciliation') or {}).get('saturday', {}).get('status') or '',
+            (data.get('surcharge_reconciliation') or {}).get('sunday', {}).get('status') or '',
+            float(data['holiday_hours']), float(data['holiday_surcharge_amount']),
+            (data.get('surcharge_reconciliation') or {}).get('holiday', {}).get('status') or '',
+            int(data.get('absence_days') or 0),
+            int(data.get('vacation_days') or 0),
+            int(data.get('sick_days') or 0),
+            int(data.get('other_absence_days') or 0),
+            float(payroll.get('lexware_sick_hours')) if payroll.get('lexware_sick_hours') else None,
+            float(payroll.get('lexware_u1_reimbursement')) if payroll.get('lexware_u1_reimbursement') else None,
+            'Historischer Sollwert nicht belegt' if data.get('historical_soll_unverified') else 'A+ Vertragswert',
+        ])
+    for column in ws.columns:
+        ws.column_dimensions[column[0].column_letter].width = min(max(len(str(cell.value or '')) for cell in column) + 2, 32)
+    # Signed display without coercing numeric cells to text or losing formulas.
+    saldo_number_format = '+0.00;-0.00;+0.00'
+    for row_index in range(2, ws.max_row + 1):
+        for column_index in (6, 9, 14):  # Übertrag, Saldo, Monatssaldo
+            ws.cell(row_index, column_index).number_format = saldo_number_format
+    ws.freeze_panes = 'A2'
+    ws.auto_filter.ref = ws.dimensions
+
+    # Detailed daily evidence for Ashkan: one filterable table with employee,
+    # date, customer, location, service and notes. This is the audit-friendly
+    # "all entered hours" view and intentionally keeps plan and actual separate.
+    detail_ws = wb.create_sheet('Tagesnachweise')
+    detail_headers = [
+        'Mitarbeiter', 'Monat', 'Datum', 'Kunde', 'Ort', 'Service',
+        'Soll Beginn', 'Soll Ende', 'Ist Beginn', 'Ist Ende', 'Pause Min.',
+        'Netto Std.', 'Nacht Std.', 'Samstag Std.', 'Sonntag Std.', 'Feiertag Hessen Std.', 'Notiz',
+        'Zeitprüfung',
+    ]
+    detail_ws.append(detail_headers)
+    shift_notes = _shift_note_map(report_rows)
+    for row in report_rows:
+        for entry in sorted(
+            list(row.raw_entries or []),
+            key=lambda item: str(item.get('local_clock_in') or item.get('clock_in') or ''),
+        ):
+            local_in = parse_dt(entry.get('local_clock_in') or entry.get('clock_in'))
+            detail_ws.append([
+                str(row.worker.user),
+                row.year_month.strftime('%Y-%m'),
+                local_in.strftime('%d.%m.%Y') if local_in else '',
+                entry.get('client_name') or '',
+                entry.get('location_name') or '',
+                entry.get('position_name') or '',
+                _pdf_clock(entry.get('planned_start')),
+                _pdf_clock(entry.get('planned_end')),
+                _pdf_clock(entry.get('local_clock_in') or entry.get('clock_in')),
+                _pdf_clock(entry.get('local_clock_out') or entry.get('clock_out')),
+                int(entry.get('break_minutes') or 0),
+                float((Decimal(int(entry.get('worked_minutes') or 0)) / Decimal('60')).quantize(TWO)),
+                float((Decimal(int(entry.get('night_minutes') or 0)) / Decimal('60')).quantize(TWO)),
+                float((Decimal(int(entry.get('saturday_minutes') or 0)) / Decimal('60')).quantize(TWO)),
+                float((Decimal(int(entry.get('sunday_minutes') or 0)) / Decimal('60')).quantize(TWO)),
+                float((Decimal(int(entry.get('holiday_minutes') or 0)) / Decimal('60')).quantize(TWO)),
+                shift_notes.get(str(entry.get('shift_id') or ''), ''),
+                _entry_time_review(entry),
+            ])
+    detail_ws.freeze_panes = 'A2'
+    detail_ws.auto_filter.ref = detail_ws.dimensions
+    for column in detail_ws.columns:
+        detail_ws.column_dimensions[column[0].column_letter].width = min(
+            max(len(str(cell.value or '')) for cell in column) + 2,
+            40,
+        )
+
+    # Separate filterable queue for manual time-entry checks. Never silently
+    # subtract statutory breaks or alter the approved source entry.
+    review_ws = wb.create_sheet('Zeitprüfungen')
+    review_ws.append([
+        'Mitarbeiter', 'Monat', 'Datum', 'Kunde', 'Ort',
+        'Ist Beginn', 'Ist Ende', 'Brutto Min.', 'Pause Min.', 'Prüfhinweis',
+    ])
+    for row in report_rows:
+        for entry in row.raw_entries or []:
+            warning = _entry_time_review(entry)
+            if not warning:
+                continue
+            review_ws.append([
+                str(row.worker.user), row.year_month.strftime('%Y-%m'),
+                _pdf_date(entry.get('local_clock_in') or entry.get('clock_in')),
+                entry.get('client_name') or '', entry.get('location_name') or '',
+                _pdf_clock(entry.get('local_clock_in') or entry.get('clock_in')),
+                _pdf_clock(entry.get('local_clock_out') or entry.get('clock_out')),
+                entry.get('gross_minutes') or '', int(entry.get('break_minutes') or 0),
+                warning,
+            ])
+    review_ws.freeze_panes = 'A2'
+    review_ws.auto_filter.ref = review_ws.dimensions
+    for column in review_ws.columns:
+        review_ws.column_dimensions[column[0].column_letter].width = min(
+            max(len(str(cell.value or '')) for cell in column) + 2, 48,
+        )
+
+    buffer = io.BytesIO()
+    wb.save(buffer)
+    response = HttpResponse(buffer.getvalue(), content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    response['Content-Disposition'] = 'attachment; filename="02_Lohnkonto_Gesamt.xlsx"'
     return response
 
 
