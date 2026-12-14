@@ -624,7 +624,9 @@ def statement_dict(statement: PayrollStatement | None) -> dict | None:
     }
 
 
-def absence_summary_map(rows: list[WorkingTimeAccountRecord]) -> dict[tuple[str, date], dict]:
+def absence_summary_map(
+    rows: list[WorkingTimeAccountRecord], *, starts_on: date | None = None, ends_on: date | None = None,
+) -> dict[tuple[str, date], dict]:
     """Approved A+ absences by employee/month.
 
     These values are informational and never change IST or payroll saldo
@@ -636,11 +638,13 @@ def absence_summary_map(rows: list[WorkingTimeAccountRecord]) -> dict[tuple[str,
     first_month = min(row.year_month for row in rows)
     last_month = max(row.year_month for row in rows)
     last_day = next_month(last_month) - timedelta(days=1)
+    first_day = max(first_month, starts_on) if starts_on else first_month
+    last_day = min(last_day, ends_on) if ends_on else last_day
     requests = TimeOffRequest.objects.filter(
         worker_id__in=worker_ids,
         status=TimeOffRequest.Status.APPROVED,
         starts_on__lte=last_day,
-        ends_on__gte=first_month,
+        ends_on__gte=first_day,
     ).order_by('starts_on')
 
     buckets: dict[tuple[str, date], dict] = {}
@@ -654,7 +658,7 @@ def absence_summary_map(rows: list[WorkingTimeAccountRecord]) -> dict[tuple[str,
         else:
             category = 'other'
 
-        current = max(request.starts_on, first_month)
+        current = max(request.starts_on, first_day)
         request_end = min(request.ends_on, last_day)
         while current <= request_end:
             month = current.replace(day=1)

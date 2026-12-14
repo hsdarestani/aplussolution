@@ -12,7 +12,8 @@ from openpyxl import load_workbook
 from pypdf import PdfReader
 from rest_framework.test import APIClient
 
-from core import assistant_intent as intent, assistant_reporting as reports
+from core import assistant_agent as agent, assistant_intent as intent, assistant_reporting as reports
+from core.assistant_calendar import recognized_range
 from core.models import AssistantConfiguration, AssistantTurn, AssistantUsage, ClientCompany, EmployeeMasterData, Location, Position, Shift, TimeEntry, User, WorkerProfile
 from core.shift_slots import ShiftSlot
 
@@ -192,15 +193,26 @@ def test_stream_context_languages_and_exports(access, records, settings):
         def callback(request):
             body = json.loads(request.body)
             contents = json.loads(body['messages'][1]['content'])
-            assert contents['question'] == question
-            assert 'rows' not in contents and 'worker_ids' not in contents['previous_intent']
+            assert body['store'] is False
+            assert 'Samira' not in request.body.decode()
+            assert 'worker_ids' not in request.body.decode()
             if previous:
-                assert contents['previous_question'] == previous
-                assert contents['previous_intent']['employees'] == ['Samira']
-            assert body['parallel_tool_calls'] is False
-            response = {'choices': [{'message': {'tool_calls': [
-                {'function': {'name': 'employee_work', 'arguments': json.dumps(args)}},
-            ]}}], 'usage': {'prompt_tokens': 50, 'completion_tokens': 30}}
+                assert contents['history'][-1]['reports'][0]['tool'] == 'employee_work'
+                assert contents['history'][-1]['reports'][0]['employees'][0].startswith('Subject_')
+            if body['messages'][-1]['role'] == 'tool':
+                evidence = json.loads(body['messages'][-1]['content'])
+                value, _ = evidence['summaries'][0]['working_days']
+                message = {'content': json.dumps({'answer': f'Recorded working days: {value}.',
+                                                 'language': args['language'], 'report': 1, 'export': ''})}
+            else:
+                assert body['parallel_tool_calls'] is True
+                masked_name = (contents['question'].split('hat ')[-1].split(' ')[0] if not previous
+                               else contents['history'][-1]['reports'][0]['employees'][0])
+                message = {'tool_calls': [{
+                    'id': 'tool_attendance',
+                    'function': {'name': 'employee_work', 'arguments': json.dumps({**args, 'employees': [masked_name]})},
+                }]}
+            response = {'choices': [{'message': message}], 'usage': {'prompt_tokens': 50, 'completion_tokens': 30}}
             return 200, {}, json.dumps(response)
 
         responses.reset()
@@ -222,7 +234,7 @@ def test_stream_context_languages_and_exports(access, records, settings):
     pdf = api.get(path + '?file=pdf')
     assert len(PdfReader(BytesIO(pdf.content)).pages) >= 1
     assert api.get(f'{ROOT}conversations/{pk}/').json()['turns'][-1]['id'] == turn['id']
-    assert AssistantUsage.objects.filter(operation='chat', input_tokens=50, output_tokens=30).count() == 3
+    assert AssistantUsage.objects.filter(operation='chat', input_tokens=100, output_tokens=60).count() == 3
 
 
 def test_auth_ownership_config_and_no_operational_updates(access):
@@ -275,11 +287,11 @@ def test_injection_provider_failure_and_cancellation(access, records, settings):
 
 def test_validation_refuses_unbounded_export_and_different_ids():
     today = date(2026, 11, 30)
-    assert intent.validate('employee_work', call_arguments(employees=[]), today)['tool'] == 'clarify'
+    assert agent.validated_plan('employee_work', call_arguments(employees=[]), today) is None
     with pytest.raises(intent.IntentError):
-        intent.validate('employee_work', call_arguments(worker_ids=[str(uuid4())]), today)
-    with pytest.raises(intent.IntentError):
-        intent.validate('employee_work', call_arguments(start='2026-11-30', end='2026-01-01'), today)
+        agent.validated_plan('employee_work', call_arguments(worker_ids=[str(uuid4())]), today)
+    assert agent.validated_plan('employee_work', call_arguments(start='2026-11-30', end='2026-01-01'), today) is None
+
 
 
 def test_employee_report_query_count_is_bounded(records):
@@ -375,19 +387,11 @@ def test_concurrent_postgres_reports(capsys):
     ('Wer hat nächsten Samstag keine Schicht?', '2026-12-05', '2026-12-05'),
     ('Offene Schichten nächste Woche', '2026-12-07', '2026-12-13'),
 ])
-def test_report_period_overrides_provider_guesses(question, start, end):
-    plan = intent.validate('employee_work', call_arguments(start='2023-07-01', end='2023-07-01'),
-                           date(2026, 11, 30), question)
-    assert (plan['start'], plan['end']) == (start, end)
+def test_report_calendar_date_hints(question, start, end):
+    assert recognized_range(question, date(2026, 11, 30)) == (date.fromisoformat(start), date.fromisoformat(end))
 
 
-@pytest.mark.parametrize('question', [
-    'find Einsätze for Samira in Nov. 2026',
-    'Einsaetze für Samira November 2026',
-    'find assignments for Samira in November 2026',
-    'برنامه شیفت Samira نوامبر ۲۰۲۶',
-])
-def test_explicit_schedule_corrects_misclassified_attendance(question, records):
+def test_guarded_schedule_source_with_no_attendance(records):
     employee, _, _, make_shift, lead = records
     start = local(2026, 11, 7, 22)
     shift = make_shift(lead, start, start + timedelta(hours=8, minutes=15))
@@ -395,11 +399,10 @@ def test_explicit_schedule_corrects_misclassified_attendance(question, records):
     slot.worker = employee
     slot.status = ShiftSlot.Status.CLAIMED
     slot.save()
-    plan = intent.validate('employee_work', call_arguments(start='2026-11-01', end='2026-11-30'),
-                           date(2026, 12, 10), question)
-    assert plan['tool'] == 'schedule'
-    assert 'approval' not in plan
-    assert (plan['start'], plan['end']) == ('2026-11-01', '2026-11-30')
+    plan = agent.validated_plan('schedule', {
+        'language': 'en', 'employees': ['Samira'], 'start': '2026-11-01', 'end': '2026-11-30',
+        'role': '', 'customer': '', 'event': '', 'schedule_status': 'published', 'export': '',
+    }, date(2026, 12, 10))
     plan, error = reports.resolve(plan)
     assert not error
     result = reports.result_for(plan)
@@ -409,24 +412,11 @@ def test_explicit_schedule_corrects_misclassified_attendance(question, records):
     assert reports.result_for(work(employee, start='2026-11-01', end='2026-11-30'))['rows'] == []
 
 
-@pytest.mark.parametrize('question', [
-    'How many assignments did Samira actually work in November 2026?',
-    'Which assignments did Samira work in November 2026?',
-    'Which assignments was Samira actually working in November 2026?',
-    'Erfasste Arbeitszeit für Einsätze November 2026',
-    'compare recorded hours with Dienstplan November 2026',
-])
-def test_actual_work_is_not_relabelled_as_schedule(question):
-    plan = intent.validate('employee_work', call_arguments(start='2026-11-01', end='2026-11-30'),
-                           date(2026, 12, 10), question)
-    assert plan['tool'] == 'employee_work'
-
-
 def test_bulk_24_employee_read_only_report():
     employees = [worker('Employee', f'Example{i:02}', f'B{i:02}') for i in range(24)]
     names = [f'Employee Example{i:02}' for i in range(24)]
-    plan = intent.validate('employee_work', call_arguments(employees=names, start='2026-11-01', end='2026-11-30'),
-                           date(2026, 12, 10), 'Check recorded hours for the listed employees')
+    plan = agent.validated_plan('employee_work', call_arguments(employees=names, start='2026-11-01', end='2026-11-30'),
+                                date(2026, 12, 10))
     plan, error = reports.resolve(plan)
     assert not error
     assert len(plan['worker_ids']) == 24
@@ -434,11 +424,135 @@ def test_bulk_24_employee_read_only_report():
     result = reports.result_for(plan)
     assert len(result['totals']) == 24
     assert sum(row['entries'] for row in result['totals']) == 1
-    assert intent.validate('employee_work', call_arguments(employees=['Name'] * 31),
-                           date(2026, 12, 10))['tool'] == 'clarify'
+    assert agent.validated_plan('employee_work', call_arguments(employees=['Name'] * 31), date(2026, 12, 10)) is None
 
 
-def test_abbreviated_month_range_overrides_provider():
-    plan = intent.validate('employee_work', call_arguments(start='2026-10-01', end='2026-10-31'),
-                           date(2026, 12, 10), 'find Einsätze for Samira in Nov. 2026')
-    assert (plan['start'], plan['end']) == ('2026-11-01', '2026-11-30')
+def test_abbreviated_month_range_hint():
+    assert recognized_range('find Einsätze for Samira in Nov. 2026', date(2026, 12, 10)) == (
+        date(2026, 11, 1), date(2026, 11, 30),
+    )
+
+
+@responses.activate
+def test_overtime_followups_reconcile_payroll_and_reopen_evidence(access, settings, monkeypatch):
+    from django.utils import timezone
+    from core import assistant_data
+    from core.models import WorkingTimeAccountRecord
+
+    settings.OPENAI_API_KEY = 'fixture-key'
+    monkeypatch.setattr(timezone, 'localdate', lambda *args, **kwargs: date(2026, 12, 14))
+    api, *_ = access
+    employee = worker('Example', 'Employee', 'V2-1')
+    worker('Missing', 'Account', 'V2-2')
+    WorkingTimeAccountRecord.objects.create(
+        worker=employee, year_month=date(2026, 10, 1), ist_hours=108, soll_hours=100,
+        difference_hours=8, carryover_previous=10, manual_adjustment=2, paid_total_hours=105,
+        saldo_cumulative=15, paid_hours=5, source='native',
+    )
+    WorkingTimeAccountRecord.objects.create(
+        worker=employee, year_month=date(2026, 12, 1), carryover_previous=15, saldo_cumulative=0, source='native',
+    )
+    pk = api.post(ROOT + 'conversations/').json()['id']
+    expected_name = reports.worker_name(employee)
+    assert 'Example' in expected_name
+
+    def callback(request):
+        body = json.loads(request.body)
+        assert expected_name not in request.body.decode()
+        context = json.loads(body['messages'][1]['content'])
+        last = body['messages'][-1]
+        question = context['question']
+        if last['role'] == 'tool':
+            result = json.loads(last['content'])
+            if 'reports' in result:
+                result = result['reports'][0]
+            summary = result['summaries'][0]
+            balance = summary['balance_hours'][0]
+            period = summary['date'][0]
+            assert summary['difference_hours'] is None
+            assert summary['closing_basis'] == 'last_posted'
+            assert '2026-11' in summary['missing_closed_periods'][1]
+            message = {'content': json.dumps({
+                'answer': f'Latest posted account balance: {balance} hours as of {period}. Annual overtime is incomplete.',
+                'language': 'en', 'report': 1, 'export': 'pdf' if question == 'Give me a PDF instead.' else '',
+            })}
+        elif question == 'Give me a PDF instead.':
+            assert len(context['history']) == 2
+            message = {'tool_calls': [{'id': 'prior', 'function': {
+                'name': 'previous_report', 'arguments': json.dumps({'language': 'en', 'history_turn': 2, 'export': 'pdf'}),
+            }}]}
+        else:
+            assert question == 'for2026' or question.startswith('How many overhours for Subject_')
+            if question == 'for2026':
+                assert context['history'][-1]['reports'][0]['tool'] == 'time_account'
+                subject = context['history'][-1]['reports'][0]['employees'][0]
+            else:
+                subject = question.split()[-1].strip('?')
+            message = {'tool_calls': [{'id': 'account', 'function': {'name': 'time_account', 'arguments': json.dumps({
+                'language': 'en', 'employees': [subject], 'group': 'month', 'sort': 'name',
+                'start': '2026-01-01' if question == 'for2026' else None,
+                'end': '2026-12-31' if question == 'for2026' else None,
+            })}}]}
+        return 200, {}, json.dumps({'choices': [{'message': message}]})
+
+    responses.add_callback(responses.POST, 'https://api.openai.com/v1/chat/completions', callback=callback)
+    create_turn(api, pk, f'How many overhours for {expected_name}?')
+    result = create_turn(api, pk, 'for2026')
+    assert result['plan']['tool'] == 'time_account'
+    assert '15.00 hours as of 2026-10' in result['result']['source']
+    assert result['result']['row_count'] == 2
+    assert result['result']['preview'][0]['difference_hours'] == '8.00'
+    assert result['result']['preview'][0]['monthly_balance_hours'] == '5.00'
+    assert result['result']['preview'][1]['balance_hours'] is None
+    assert result['result']['preview'][1]['opening_hours'] == '15.00'
+    exported = create_turn(api, pk, 'Give me a PDF instead.')
+    assert exported['plan']['export'] == 'pdf'
+    path = f'{ROOT}conversations/{pk}/turns/{exported["id"]}/evidence/'
+    assert api.get(path + '?file=pdf').status_code == 200
+    missing, clarification = reports.resolve({'tool': 'time_account', 'employees': ['Missing Account'],
+                                               'start': '2026-01-01', 'end': '2026-12-31'})
+    assert clarification is None
+    row, = assistant_data.read(missing, administrator=True)['totals']
+    assert row['balance_hours'] is None and row['posted_months'] == 0
+
+
+@responses.activate
+def test_parallel_reports_and_admin_data_hidden_after_role_change(access, records, settings):
+    from core.models import PayrollStatement
+    settings.OPENAI_API_KEY = 'fixture-key'
+    api, *_ = access
+    employee = records[0]
+    PayrollStatement.objects.create(worker=employee, period=date(2026, 1, 1), gross_amount=1234,
+                                    raw_data=[{'kind': 'private', 'private': 'private-payroll-payload'}])
+    pk = api.post(ROOT + 'conversations/').json()['id']
+    payroll = {'language': 'en', 'employees': [], 'start': '2026-01-01', 'end': '2026-01-31', 'group': 'month'}
+    schedule = {'language': 'en', 'employees': [], 'start': '2026-01-01', 'end': '2026-01-31',
+                'role': '', 'customer': '', 'event': '', 'schedule_status': 'published', 'export': ''}
+
+    def callback(request):
+        body = json.loads(request.body)
+        assert 'private-payroll-payload' not in request.body.decode()
+        last = body['messages'][-1]
+        if last['role'] == 'tool':
+            data = [json.loads(message['content']) for message in body['messages'] if message['role'] == 'tool']
+            gross = data[0]['summaries'][0]['gross_eur'][0]
+            planned = data[1]['summaries'][0]['scheduled_slots'][0]
+            message = {'content': json.dumps({'answer': f'Payroll was {gross} EUR across a month with {planned} scheduled slots.',
+                                              'language': 'en', 'report': 1, 'export': 'xlsx'})}
+        else:
+            message = {'tool_calls': [{'id': name, 'function': {'name': name, 'arguments': json.dumps(args)}}
+                                      for name, args in [('payroll_gross', payroll), ('schedule', schedule)]]}
+        return 200, {}, json.dumps({'choices': [{'message': message}]})
+
+    responses.add_callback(responses.POST, 'https://api.openai.com/v1/chat/completions', callback=callback)
+    turn = create_turn(api, pk, 'Compare January payroll and staffing.')
+    assert '1234.00 EUR' in turn['result']['source']
+    path = f'{ROOT}conversations/{pk}/turns/{turn["id"]}/evidence/'
+    assert api.get(path + '?file=xlsx').status_code == 200
+    AssistantConfiguration.objects.update(allow_managers=True)
+    User.objects.filter(email='admin@example.test').update(role='manager')
+    assert api.get(path).status_code == 404
+    assert api.get(f'{ROOT}conversations/{pk}/').json()['turns'] == []
+    with pytest.raises(PermissionError):
+        from core import assistant_data
+        assistant_data.read({'tool': 'payroll_gross'}, administrator=False)

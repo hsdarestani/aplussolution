@@ -21,6 +21,7 @@ BERLIN = ZoneInfo('Europe/Berlin')
 MAX_ROWS = 25_000
 WORK_TOOLS = {'employee_work', 'customer_work', 'event_work'}
 SCHEDULE_TOOLS = {'schedule', 'open_shifts', 'employees_without_shift'}
+REPORT_TOOLS = WORK_TOOLS | SCHEDULE_TOOLS | {'planned_actual', 'changed_shifts', 'employee_dates', 'employee_balances'}
 VERIFIED = Q(approved=True) | Q(wiw_time_id__isnull=False) & ~Q(wiw_time_id='')
 PUBLISHED = (Shift.Status.PUBLISHED, Shift.Status.CONFIRMED, Shift.Status.COMPLETED)
 CHANGE_ACTIONS = (
@@ -195,7 +196,7 @@ def work_rows(plan):
             'start': entry.clock_in.astimezone(BERLIN).isoformat(),
             'end': entry.clock_out.astimezone(BERLIN).isoformat(),
             'gross_minutes': gross, 'break_minutes': pause, 'net_minutes': gross - pause,
-            'source': source, 'entry_approved': entry.approved, 'role': role, 'shift': str(entry.shift_id or ''),
+            'source': source, 'record_id': str(entry.pk), 'entry_approved': entry.approved, 'role': role, 'shift': str(entry.shift_id or ''),
             'customer': shift.client.name if shift else '', 'customer_id': str(shift.client_id) if shift else '',
             'event': shift.event_number if shift else '', 'freshness': entry.updated_at.isoformat(),
             'break_source': 'entry' if entry.break_minutes is not None else 'planned' if shift else 'missing',
@@ -441,9 +442,11 @@ def result_for(plan):
     elif tool == 'employee_dates':
         rows = employee_dates(plan)
         source = 'EmployeeMasterData + TimeEntry'
-    else:
+    elif tool == 'employee_balances':
         rows = balances(plan)
         source = 'WorkingTimeAccountRecord'
+    else:
+        raise ValueError('Unknown assistant report')
     return {'status': 'ok', 'source': source, 'rows': rows, 'totals': totals,
             'warnings': {key: value for key, value in warnings.items() if value},
             'freshness': max((row.get('freshness', '') for row in rows), default=''),

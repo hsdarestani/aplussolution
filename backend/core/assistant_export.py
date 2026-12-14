@@ -1,4 +1,5 @@
 import csv
+from decimal import Decimal, InvalidOperation
 from io import BytesIO, StringIO
 from xml.sax.saxutils import escape
 
@@ -27,8 +28,22 @@ COLUMNS = {
     'balance_open': 'Monat offen', 'target_verified': 'Sollwert belegt', 'change_count': 'Protokollierte Änderungen', 'scheduled_slots': 'Geplante Stellen',
     'open_slots': 'Offene Stellen', 'unassigned_slots': 'Unbesetzte Stellen', 'planned_minutes': 'Plan (Min.)',
     'actual_minutes': 'Ist (Min.)', 'employees_without_shift': 'Mitarbeiter ohne Schicht',
+    'opening_hours': 'Anfangssaldo (Std.)', 'monthly_balance_hours': 'Kontobewegung (Std.)',
+    'reference_hours': 'Abzugsbasis (Std.)', 'balance_basis': 'Abzugsbasis',
+    'adjustment_hours': 'Korrektur (Std.)', 'closing_basis': 'Saldostand',
+    'paid_hours': 'Bezahlte Stunden laut Lexware', 'paid_extra_entered_hours': 'Erfasste Auszahlungsstunden',
+    'recorded_paid_total_hours': 'Hinterlegte bezahlte Gesamtstunden',
+    'last_closed_period': 'Letzter abgeschlossener Monat', 'last_closed_balance_hours': 'Letzter abgeschlossener Saldo (Std.)',
+    'posted_months': 'Vorliegende Monate', 'expected_closed_months': 'Vergangene Bezugsmonate',
+    'missing_closed_periods': 'Fehlende Bezugsmonate', 'comparable_months': 'Vergleichbare Monate',
+    'reconciliation': 'Lohnabgleich', 'active': 'Aktiv', 'employment_type': 'Beschäftigungsart',
+    'employees': 'Mitarbeiter', 'requested_staff': 'Angeforderte Stellen', 'absence_days': 'Abwesenheitstage',
+    'vacation_days': 'Urlaubstage', 'sick_days': 'Krankheitstage', 'gross_eur': 'Bruttolohn (EUR)',
+    'amounts_present': 'Vorliegende Beträge', 'report_source': 'Datenquelle', 'record_id': 'Datensatz-ID',
+    'planned_hours': 'Geplante Stunden', 'planned_cost_eur': 'Geschätzte Planlohnkosten (EUR)',
 }
 WARNINGS = {
+    'missing_accounts': 'Personen ohne Kontodatensatz im Zeitraum',
     'pending': 'Offene Zeiteinträge ausgeschlossen', 'incomplete': 'Unvollständige Zeiteinträge ausgeschlossen',
     'cancelled_link': 'Zeiteinträge mit stornierter Schicht ausgeschlossen',
     'invalid_duration': 'Ungültige Zeit- oder Pausenangaben ausgeschlossen',
@@ -37,11 +52,21 @@ WARNINGS = {
 }
 
 
+def export_value(key, value):
+    if value is not None and key.endswith(('_hours', '_eur')):
+        try:
+            number = Decimal(str(value))
+        except InvalidOperation:
+            return value
+        return number if number.is_finite() else None
+    return value
+
+
 def table(rows, keys=None):
     if keys is None:
         available = {key for row in rows for key in row}
         keys = [key for key in COLUMNS if key in available]
-    return [[COLUMNS[key] for key in keys], *[[row.get(key) for key in keys] for row in rows]] if keys else []
+    return [[COLUMNS[key] for key in keys], *[[export_value(key, row.get(key)) for key in keys] for row in rows]] if keys else []
 
 
 def safe_cell(value):
@@ -62,7 +87,11 @@ def report_response(format_name, plan, result):
         if plan.get(key):
             value = plan[key]
             metadata.append([label, ', '.join(value) if isinstance(value, list) else value])
-    metadata.extend([WARNINGS[key], value] for key, value in result['warnings'].items())
+    metadata.extend([WARNINGS.get(key, key), value] for key, value in result['warnings'].items())
+    for source_plan in plan.get('reports', [])[1:]:
+        filters = [source_plan.get('start'), source_plan.get('end'), *source_plan.get('employees', []),
+                   source_plan.get('customer'), source_plan.get('event')]
+        metadata.append([source_plan['tool'], ' · '.join(filter(None, filters))])
     summaries, records = table(result['totals']), table(result['rows'])
     if format_name == 'csv':
         output = StringIO()
