@@ -491,6 +491,18 @@ def _minijob_limit(year_month: date) -> Decimal | None:
     return limits.get(year_month.year)
 
 
+def _lexware_base_pay(payslip: dict) -> Decimal | None:
+    """Base Lohn/Gehalt only, never total gross or surcharge amounts."""
+    if payslip.get('base_amount') not in (None, ''):
+        return dec(payslip['base_amount']).quantize(TWO)
+    if payslip.get('compensation_type') == 'hourly':
+        if payslip.get('quantity') not in (None, '') and payslip.get('hourly_rate') not in (None, ''):
+            return (dec(payslip['quantity']) * dec(payslip['hourly_rate'])).quantize(TWO)
+    if payslip.get('compensation_type') == 'salary' and payslip.get('monthly_salary') not in (None, ''):
+        return dec(payslip['monthly_salary']).quantize(TWO)
+    return None
+
+
 def _report_transfer_total(statement: PayrollStatement) -> Decimal | None:
     items = [
         item for item in list(statement.raw_data or [])
@@ -583,6 +595,7 @@ def statement_dict(statement: PayrollStatement | None) -> dict | None:
         'document_url': statement.document.url if statement.document else '',
         'lexware_compensation_type': accounting_payslip.get('compensation_type') or '',
         'lexware_paid_hours': accounting_payslip.get('quantity') if accounting_payslip.get('compensation_type') == 'hourly' else None,
+        'lexware_base_amount': str(_lexware_base_pay(accounting_payslip)) if _lexware_base_pay(accounting_payslip) is not None else None,
         'lexware_hourly_rate': accounting_payslip.get('hourly_rate'),
         'lexware_monthly_salary': accounting_payslip.get('monthly_salary'),
         'lexware_payout_amount': payout_payslip.get('payout_amount'),
@@ -723,10 +736,14 @@ def record_dict(
     lexware_salary_month = (
         str((payroll_statement or {}).get('lexware_compensation_type') or '').strip().lower() == 'salary'
     )
+    base_pay = _lexware_base_pay(_statement_payslip(statement))
+    year_limit = _minijob_limit(row.year_month)
     suspicious_109 = (
         lexware_person_group == '109'
         and lexware_salary_month
-        and dec((payroll_statement or {}).get('gross_amount')) > _minijob_limit(row.year_month)
+        and year_limit is not None
+        and base_pay is not None
+        and base_pay > year_limit
     )
     if lexware_person_group == '109' and not suspicious_109:
         employment_type = WorkerProfile.EmploymentType.MINI
@@ -748,7 +765,9 @@ def record_dict(
     classification_unverified = bool(
         employment_type == WorkerProfile.EmploymentType.MINI
         and lexware_salary_month
-        and dec((payroll_statement or {}).get('gross_amount')) > _minijob_limit(row.year_month)
+        and year_limit is not None
+        and base_pay is not None
+        and base_pay > year_limit
         and not lexware_person_group
     )
     if classification_unverified:
@@ -760,7 +779,12 @@ def record_dict(
             or classification_unverified
         ))
     )
-    minijob_limit = _minijob_limit(row.year_month) if is_minijob_month else None
+    minijob_limit = year_limit if is_minijob_month else None
+    # The internal base-pay cap concerns settled Lohn, not all worked hours.
+    # An estimate must not be presented as a verified Lexware amount.
+    reference_base = base_pay if base_pay is not None else (
+        paid_total * dec(row.hourly_rate)
+    ).quantize(TWO)
     result = {
         'id': str(row.id),
         'worker_id': str(row.worker_id),
@@ -804,17 +828,12 @@ def record_dict(
         'synced_at': row.synced_at.isoformat() if row.synced_at else None,
         'payroll_statement': payroll_statement,
         'minijob_limit': str(minijob_limit) if minijob_limit is not None else None,
-        # Informational only. Use base gross here because treatment of supplements
-        # in the Minijob earnings test depends on the payroll/tax classification.
-        # The imported Lexware gross is stronger evidence than an A+ estimate
-        # (which may be zero for a worker without approved A+ time entries).
+        # Internal base-pay threshold, not a full legal earnings assessment.
+        'minijob_base_pay': str(reference_base),
+        'minijob_base_pay_verified': base_pay is not None,
         'minijob_warning': bool(
-            minijob_limit is not None
-            and (
-                dec((payroll_statement or {}).get('gross_amount'))
-                if (payroll_statement or {}).get('gross_amount') not in (None, '')
-                else dec(row.gross_amount)
-            ) > minijob_limit
+            minijob_limit is not None and not is_open_month
+            and reference_base > minijob_limit
         ),
         'absence_days': int((absence_summary or {}).get('absence_days') or 0),
         'vacation_days': int((absence_summary or {}).get('vacation_days') or 0),
@@ -894,13 +913,9 @@ def record_dict(
             'Beschäftigungsart anhand der Personalunterlagen prüfen.'
         )
     if result['minijob_warning']:
-        reference_gross = (
-            dec((payroll_statement or {}).get('gross_amount'))
-            if (payroll_statement or {}).get('gross_amount') not in (None, '')
-            else dec(row.gross_amount)
-        )
+        evidence_label = 'Lexware Grundlohn' if base_pay is not None else 'geschätzter Grundlohn (unbestätigt)'
         contract_issues.append(
-            f'Minijob prüfen: nachgewiesenes Brutto {reference_gross} € '
+            f'Minijob prüfen: {evidence_label} {reference_base} € '
             f'liegt über {minijob_limit} €. Einzelfall und Zeitraum prüfen.'
         )
 
