@@ -2647,3 +2647,39 @@ def test_lexware_and_audit_docx_use_readable_column_counts(worker_user):
         doc = Document(io.BytesIO(content))
         assert max(len(table.columns) for table in doc.tables) <= 9
         assert len(doc.tables) >= 2
+
+
+@pytest.mark.django_db
+def test_minijob_base_pay_excludes_supplements_and_keeps_carry(worker_user):
+    from core.working_time import record_dict, update_record
+    from core.payroll_views import lexware_readiness_payload
+
+    worker = worker_user.worker_profile
+    worker.employment_type = 'minijob'
+    worker.save(update_fields=['employment_type', 'updated_at'])
+    period = date(2026, 9, 1)
+    record = WorkingTimeAccountRecord.objects.create(
+        worker=worker, year_month=period, ist_hours=Decimal('50.00'),
+        soll_hours=Decimal('38.90'), paid_total_hours=Decimal('0.00'),
+        hourly_rate=Decimal('15.50'), gross_amount=Decimal('775.00'),
+    )
+    statement = PayrollStatement.objects.create(
+        worker=worker, period=period, gross_amount=Decimal('661.09'),
+        raw_data=[{
+            'kind': 'payslip', 'compensation_type': 'hourly',
+            'person_group': '109', 'quantity': '38.90', 'hourly_rate': '15.50',
+            'base_amount': '602.95', 'gross_amount': '661.09',
+            'supplements': [{'label': 'Sonntagszuschlag', 'hours': '6.50', 'amount': '50.38'}],
+        }],
+    )
+    record = update_record(record, paid_total_hours=Decimal('38.90'))
+    data = record_dict(record, statement)
+    assert data['minijob_base_pay'] == '602.95'
+    assert data['minijob_base_pay_verified'] is True
+    assert data['minijob_warning'] is False
+    assert data['saldo_cumulative'] == '11.10'
+    assert lexware_readiness_payload(2026)['suspicious_payslip_person_group'] == 0
+
+    statement.raw_data[0].update(quantity='40.00', base_amount='620.00')
+    statement.save(update_fields=['raw_data'])
+    assert record_dict(record, statement)['minijob_warning'] is True

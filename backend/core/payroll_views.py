@@ -23,7 +23,7 @@ from .models import Document, EmployeeMasterData, PayrollStatement, User, Worker
 from .permissions import IsAdminOrManager
 from .serializers import PayrollStatementSerializer
 from .services import audit
-from .working_time import dec, settings_rows, update_record
+from .working_time import dec, settings_rows, update_record, _lexware_base_pay, _minijob_limit
 from .payroll_engine import _surcharge_amount
 from .lexware_pdf import parse_lexware_pdf
 from .lexware_aliases import aliases_for_target, canonical_target
@@ -156,10 +156,10 @@ def lexware_readiness_payload(year: int) -> dict:
             1 for item in items
             if item.get('kind') == 'payslip'
             and str(item.get('person_group') or '').strip() == '109'
-            and (
-                dec(item.get('gross_amount')) > Decimal('603.00')
-                or dec(item.get('monthly_salary')) > Decimal('603.00')
-            )
+            and item.get('compensation_type') == 'salary'
+            and _minijob_limit(row['period']) is not None
+            and _lexware_base_pay(item) is not None
+            and _lexware_base_pay(item) > _minijob_limit(row['period'])
         )
         if any(item.get('kind') == 'absence_evidence' for item in items):
             has_absence_evidence = True
