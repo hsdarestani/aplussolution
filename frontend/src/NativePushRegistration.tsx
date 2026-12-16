@@ -147,13 +147,17 @@ export default function NativePushRegistration() {
       }));
 
       handles.push(await PushNotifications.addListener('pushNotificationActionPerformed', (event: ActionPerformed) => {
-        openActionUrl(notificationActionUrl(event.notification));
+        if (String(event.notification.data?.push_batch || '') === '1') {
+          window.dispatchEvent(new Event('aplus-notifications-refresh'));
+        } else openActionUrl(notificationActionUrl(event.notification));
       }));
 
       try {
         handles.push(await LocalNotifications.addListener('localNotificationActionPerformed', (event) => {
           const actionUrl = String(event.notification.extra?.action_url || event.notification.extra?.actionUrl || '');
-          openActionUrl(actionUrl);
+          if (String(event.notification.extra?.push_batch || '') === '1') {
+            window.dispatchEvent(new Event('aplus-notifications-refresh'));
+          } else openActionUrl(actionUrl);
         }));
       } catch (error) {
         // Older installed binaries can still register remote push and display

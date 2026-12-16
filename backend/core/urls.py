@@ -68,6 +68,7 @@ urlpatterns = [
     path('push/devices/register/', push_views.register_push_device),
     path('push/devices/unregister/', push_views.unregister_push_device),
     path('push/status/', push_views.push_status),
+    path('push/summaries/', push_views.push_summaries),
     path('push/settings/', push_views.push_settings),
     path('admin/exceptions/', live_admin_center.admin_exception_center),
     path('admin/mobile-dashboard/', wiw_dashboard.mobile_dashboard),
