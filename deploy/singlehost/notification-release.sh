@@ -67,14 +67,21 @@ for service in ("backend", "celery"):
 assert before == after, "Unrelated effective configuration changed"
 PY
 
-"${candidate[@]}" run --rm -T --no-deps --entrypoint python backend manage.py shell +  -c 'from django.db import connection; from django.db.migrations.executor import MigrationExecutor; e = MigrationExecutor(connection); p = e.migration_plan(e.loader.graph.leaf_nodes()); assert all(not reverse and (m.app_label, m.name) == ("core", "0065_notification_push_batch") for m, reverse in p)'
+"${candidate[@]}" run --rm -T --no-deps --entrypoint python backend manage.py shell <<'PY'
+from django.db import connection
+from django.db.migrations.executor import MigrationExecutor
+executor = MigrationExecutor(connection)
+plan = executor.migration_plan(executor.loader.graph.leaf_nodes())
+assert all(not reverse and (m.app_label, m.name) == ("core", "0065_notification_push_batch") for m, reverse in plan)
+PY
 "${candidate[@]}" run --rm -T --no-deps --entrypoint python backend manage.py migrate core 0065_notification_push_batch --noinput
 
 rollback() {
   result=$?
   if (( result != 0 )); then
     install -m 600 "$archive/previous.yml" docker-compose.override.yml
-    if timeout 200 docker compose -f docker-compose.yml -f "$archive/previous.yml" -f "$archive/restore-images.yml" +      up -d --no-deps --no-build --pull never backend celery; then
+    restore=(docker compose -f docker-compose.yml -f "$archive/previous.yml" -f "$archive/restore-images.yml")
+    if timeout 200 "${restore[@]}" up -d --no-deps --no-build --pull never backend celery; then
       echo 'Previous backend and worker images restored. Additive migration retained.'
     fi
   fi

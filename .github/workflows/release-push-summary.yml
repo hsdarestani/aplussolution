@@ -2,7 +2,7 @@ name: Guarded A+ Solution notification batch release
 on:
   push:
     branches: [ops/solution-notification-summaries]
-    paths: ['.github/workflows/release-push-summary.yml']
+    paths: ['.github/workflows/release-push-summary.yml', 'deploy/singlehost/notification-release.sh']
 permissions:
   contents: read
   packages: write
