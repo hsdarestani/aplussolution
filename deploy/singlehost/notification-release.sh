@@ -17,14 +17,19 @@ running_id() {
     --filter "label=com.docker.compose.service=$1" --filter label=com.docker.compose.oneoff=False
 }
 replace_service() {
-  local service=$1 container
+  local service=$1 container state
   shift
   while read -r container; do
     [[ -n "$container" ]] || continue
-    if [[ "$(docker inspect -f '{{.State.Running}}' "$container")" = true ]]; then
-      timeout 70 docker stop -t 45 "$container"
+    state=$(docker inspect -f '{{.State.Running}}' "$container" 2>/dev/null) || continue
+    if [[ "$state" = true ]]; then
+      if ! timeout 70 docker stop -t 45 "$container" && docker inspect "$container" >/dev/null 2>&1; then
+        return 1
+      fi
     fi
-    timeout 25 docker rm "$container"
+    if ! timeout 25 docker rm "$container" && docker inspect "$container" >/dev/null 2>&1; then
+      return 1
+    fi
   done < <(docker ps -aq --filter label=com.docker.compose.project=aplussolution \
     --filter "label=com.docker.compose.service=$service" --filter label=com.docker.compose.oneoff=False)
   timeout 200 "$@" up -d --no-deps --no-build --pull never "$service"
@@ -111,6 +116,7 @@ rollback() {
   exit "$result"
 }
 trap rollback EXIT
+replace_service celery "${candidate[@]}"
 replace_service backend "${candidate[@]}"
 for attempt in {1..20}; do
   code=$(curl -sS --max-time 8 -o /dev/null -w '%{http_code}' https://app.aplus-solution.de/api/push/summaries/ || true)
@@ -123,7 +129,6 @@ for attempt in {1..20}; do
 done
 test "${api_ready:-0}" = 1
 "${candidate[@]}" exec -T backend python manage.py migrate --check
-replace_service celery "${candidate[@]}"
 for attempt in {1..8}; do
   worker_host=$("${candidate[@]}" exec -T celery hostname)
   if "${candidate[@]}" exec -T celery celery -A config inspect ping -d "celery@$worker_host" --timeout=5; then
