@@ -342,7 +342,7 @@ def _same_rule_notifications(user_id, rule_key: str, start, end, limit: int = 25
         .select_related('user')
         .order_by('-created_at')[:limit]
     )
-    return [item for item in rows if notification_rule_key(item) == rule_key and render_push_notification(item)[0]]
+    return [item for item in rows if notification_rule_key(item) == rule_key]
 
 
 def _burst_for_notification(notification: Notification, rule_key: str) -> list[Notification]:
@@ -410,9 +410,12 @@ def send_coalesced_notification_push(notification_id: str):
         return {key: sum(result.get(key, 0) for result in results)
                 for key in ('sent', 'failed', 'deactivated', 'skipped')}
 
-    batch_ids = [str(item.pk) for item in reversed(burst)]
-    Notification.objects.filter(pk=notification.pk, push_batch_ids=[]).update(push_batch_ids=batch_ids)
+    if not notification.push_batch_ids:
+        batch_ids = [str(item.pk) for item in reversed(burst)]
+        Notification.objects.filter(pk=notification.pk, push_batch_ids=[]).update(push_batch_ids=batch_ids)
+        notification.refresh_from_db(fields=['push_batch_ids'])
     notification._is_push_batch = True
-    title, body = _aggregate_copy(rule_key, len(burst))
+    count = len(notification.push_batch_ids)
+    title, body = _aggregate_copy(rule_key, count)
     result = deliver_notification(notification, title_override=title, body_override=body)
-    return {**result, 'coalesced': len(burst)}
+    return {**result, 'coalesced': count}

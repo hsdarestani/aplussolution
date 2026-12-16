@@ -1,9 +1,13 @@
+from uuid import UUID
+
+from django.db.models import Exists, OuterRef
 from django.utils import timezone
+from django.views.decorators.cache import never_cache
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
 
 from .notification_settings import all_push_rule_payloads, save_push_rules
-from .push_models import PushDevice
+from .push_models import PushDelivery, PushDevice
 from .models import Notification
 from .push_notifications import push_provider_status
 
@@ -81,14 +85,17 @@ def push_settings(request):
     })
 
 
+@never_cache
 @api_view(['GET', 'POST'])
 def push_summaries(request):
-    pending = Notification.objects.filter(user=request.user, push_batch_seen_at__isnull=True).exclude(push_batch_ids=[])
+    delivered = PushDelivery.objects.filter(notification_id=OuterRef('pk'), sent_at__isnull=False)
+    pending = Notification.objects.filter(
+        Exists(delivered), user=request.user, push_batch_seen_at__isnull=True,
+    ).exclude(push_batch_ids=[])
     if request.method == 'POST':
-        ids = request.data.get('ids')
+        ids = request.data.get('ids') if isinstance(request.data, dict) else None
         if not isinstance(ids, list):
             return Response({'detail': 'Ungültige IDs.'}, status=400)
-        from uuid import UUID
         try:
             ids = [UUID(str(value)) for value in ids]
         except (ValueError, TypeError):
