@@ -45,6 +45,7 @@ import DesktopAttendanceHistoryEnhancer from './DesktopAttendanceHistoryEnhancer
 import './mobile-attendance-clarity.css';
 import MobileOperationsSectionMenu from './MobileOperationsSectionMenu';
 import NativePushRegistration from './NativePushRegistration';
+import PushSummaryPopup from './PushSummaryPopup';
 import AppLaunchSplash, { isSplashPreviewMode } from './AppLaunchSplash';
 import SelfProfileAvatarEnhancer from './SelfProfileAvatarEnhancer';
 import AdminAkteAvatarEnhancer from './AdminAkteAvatarEnhancer';
@@ -172,6 +173,7 @@ function renderApp() {
           <AppLaunchSplash />
           <App />
           <ResumeAwareEnhancers />
+          <PushSummaryPopup />
           <AppAvailabilityGuard />
         </>
       )}

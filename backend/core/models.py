@@ -469,6 +469,8 @@ class Notification(TimestampedModel):
     kind = models.CharField(max_length=120, default='general')
     action_url = models.CharField(max_length=500, blank=True)
     read_at = models.DateTimeField(blank=True, null=True)
+    push_batch_ids = models.JSONField(default=list, blank=True)
+    push_batch_seen_at = models.DateTimeField(blank=True, null=True)
 
 
 class Announcement(TimestampedModel):

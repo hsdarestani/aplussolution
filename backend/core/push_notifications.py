@@ -178,7 +178,8 @@ def _data_payload(notification: Notification) -> dict[str, str]:
     return {
         'notification_id': str(notification.id),
         'kind': str(notification.kind or 'general'),
-        'action_url': str(notification.action_url or ''),
+        'action_url': '' if getattr(notification, '_is_push_batch', False) else str(notification.action_url or ''),
+        **({'push_batch': '1'} if getattr(notification, '_is_push_batch', False) else {}),
     }
 
 
@@ -341,7 +342,7 @@ def _same_rule_notifications(user_id, rule_key: str, start, end, limit: int = 25
         .select_related('user')
         .order_by('-created_at')[:limit]
     )
-    return [item for item in rows if notification_rule_key(item) == rule_key]
+    return [item for item in rows if notification_rule_key(item) == rule_key and render_push_notification(item)[0]]
 
 
 def _burst_for_notification(notification: Notification, rule_key: str) -> list[Notification]:
@@ -403,7 +404,15 @@ def send_coalesced_notification_push(notification_id: str):
     burst = _burst_for_notification(notification, rule_key)
     if len(burst) <= 1:
         return deliver_notification(notification)
+    if len(burst) == 2:
+        # Earlier tasks defer to the last row, which must deliver BOTH detailed pushes.
+        results = [deliver_notification(item) for item in reversed(burst)]
+        return {key: sum(result.get(key, 0) for result in results)
+                for key in ('sent', 'failed', 'deactivated', 'skipped')}
 
+    batch_ids = [str(item.pk) for item in reversed(burst)]
+    Notification.objects.filter(pk=notification.pk, push_batch_ids=[]).update(push_batch_ids=batch_ids)
+    notification._is_push_batch = True
     title, body = _aggregate_copy(rule_key, len(burst))
     result = deliver_notification(notification, title_override=title, body_override=body)
     return {**result, 'coalesced': len(burst)}

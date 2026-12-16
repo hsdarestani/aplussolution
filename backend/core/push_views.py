@@ -4,6 +4,7 @@ from rest_framework.response import Response
 
 from .notification_settings import all_push_rule_payloads, save_push_rules
 from .push_models import PushDevice
+from .models import Notification
 from .push_notifications import push_provider_status
 
 
@@ -78,3 +79,28 @@ def push_settings(request):
         'rules': all_push_rule_payloads(),
         'providers': push_provider_status(),
     })
+
+
+@api_view(['GET', 'POST'])
+def push_summaries(request):
+    pending = Notification.objects.filter(user=request.user, push_batch_seen_at__isnull=True).exclude(push_batch_ids=[])
+    if request.method == 'POST':
+        ids = request.data.get('ids')
+        if not isinstance(ids, list):
+            return Response({'detail': 'Ungültige IDs.'}, status=400)
+        from uuid import UUID
+        try:
+            ids = [UUID(str(value)) for value in ids]
+        except (ValueError, TypeError):
+            return Response({'detail': 'Ungültige IDs.'}, status=400)
+        pending.filter(pk__in=ids).update(push_batch_seen_at=timezone.now())
+        return Response({'ok': True})
+    batches = list(pending.order_by('created_at', 'pk'))
+    ids = {value for batch in batches for value in batch.push_batch_ids}
+    notifications = {str(item.pk): item for item in Notification.objects.filter(user=request.user, pk__in=ids)}
+    return Response({'batches': [
+        {'id': str(batch.pk), 'notifications': [
+            {'id': str(item.pk), 'title': item.title, 'body': item.body, 'created_at': item.created_at}
+            for value in batch.push_batch_ids if (item := notifications.get(value)) is not None
+        ]} for batch in batches
+    ]})

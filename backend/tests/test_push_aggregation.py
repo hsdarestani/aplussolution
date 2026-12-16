@@ -75,6 +75,8 @@ def test_burst_push_uses_one_counted_notification(monkeypatch, worker_user):
     assert len(deliveries) == 1
     sent_id, overrides = deliveries[0]
     assert sent_id == rows[-1].id
+    rows[-1].refresh_from_db()
+    assert rows[-1].push_batch_ids == [str(row.pk) for row in rows]
     assert overrides['title_override'] == '3 neue OpenShifts verfügbar'
     assert overrides['body_override'] == '3 neue Schichten wurden veröffentlicht. Für Details bitte die App öffnen.'
 
@@ -102,3 +104,18 @@ def test_non_batch_message_still_sends_immediately(monkeypatch, worker_user):
 
     assert result['sent'] == 1
     assert deliveries == [(notification.id, {})]
+
+
+@pytest.mark.django_db
+def test_two_notifications_keep_both_detailed_pushes(monkeypatch, worker_user):
+    rows = [Notification.objects.create(user=worker_user, kind=f'open-shift-batch-test-{i}',
+                title='Neue OpenShift verfügbar', body=f'Schicht {i}', action_url='/schedule')
+            for i in range(2)]
+    deliveries = []
+    monkeypatch.setattr(push_notifications, 'deliver_notification',
+        lambda item, **kwargs: deliveries.append((item.pk, kwargs)) or {'sent': 1})
+    assert push_notifications.send_coalesced_notification_push(str(rows[0].pk))['sent'] == 0
+    assert push_notifications.send_coalesced_notification_push(str(rows[1].pk))['sent'] == 2
+    assert deliveries == [(rows[0].pk, {}), (rows[1].pk, {})]
+    rows[1].refresh_from_db()
+    assert rows[1].push_batch_ids == []
